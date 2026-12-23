@@ -3,7 +3,7 @@ import { h, icon, clear, put } from '../dom.js';
 import { api, mediaToken, mediaUrl } from '../api.js';
 import { getPrefs, savePrefs, invalidateProgress } from '../store.js';
 import { formatTime, canResume, episodeLabel } from '../util.js';
-import { chooseDefaultTracks, cueLineHeightPx, cueTextLines, liftLine, placeCues } from '../tracks.js';
+import { chooseDefaultTracks, cueLineHeightPx, cueTextLines, defaultSubWhenReady, liftLine, placeCues } from '../tracks.js';
 import { go, setHashSilently, canGoBack } from '../main.js';
 
 const HIDE_AFTER_MS = 3000;
@@ -567,11 +567,12 @@ class Player {
       if (c.audio >= 0 && c.audio !== this.currentAudio()) this.setAudio(c.audio);
       this.tracksApplied.audio = true;
     }
-    if (!this.tracksApplied.sub && (subs.length || this.tracksApplied.audio)) {
-      if (subs.length) {
-        const chosenAudio = audio[this.currentAudio()] || audio[0];
-        const c = chooseDefaultTracks(chosenAudio ? [chosenAudio] : [], subs, this.prefs);
-        this.setSub(c.sub);
+    if (!this.tracksApplied.sub && subs.length) {
+      // Subtitles depend on the audio choice: wait until it is known (hls.js can list subtitle
+      // tracks before audio tracks), using the title's metadata audio list meanwhile.
+      const d = defaultSubWhenReady(audio, this.currentAudio(), this.media?.audio || [], subs, this.prefs);
+      if (d.ready) {
+        this.setSub(d.sub);
         this.tracksApplied.sub = true;
       }
     }

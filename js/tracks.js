@@ -30,6 +30,26 @@ export function chooseDefaultTracks(audio = [], subs = [], prefs = {}) {
   return { audio: a, sub: s };
 }
 
+/**
+ * The default subtitle track, decided only once the audio choice is known, because the rule
+ * depends on it. hls.js may announce subtitle tracks before audio tracks: then the audio list of
+ * the title's metadata (same languages as the master playlist) stands in for it.
+ * @param {{lang?:string, default?:boolean}[]} hlsAudio audio tracks the player knows now
+ * @param {number} currentIdx index of the audio track playing now, -1 when unknown
+ * @param {{lang?:string, default?:boolean}[]} metaAudio `media.audio` from the item
+ * @returns {{ready:boolean, sub:number}} ready=false: decide later; sub -1 = off
+ */
+export function defaultSubWhenReady(hlsAudio = [], currentIdx = -1, metaAudio = [], subs = [], prefs = {}) {
+  let chosen = null;
+  if (hlsAudio.length) {
+    chosen = hlsAudio[currentIdx] || hlsAudio[chooseDefaultTracks(hlsAudio, [], prefs).audio] || null;
+  } else if (metaAudio.length) {
+    chosen = metaAudio[chooseDefaultTracks(metaAudio, [], prefs).audio] || null;
+  }
+  if (!chosen) return { ready: false, sub: -1 };
+  return { ready: true, sub: chooseDefaultTracks([chosen], subs, prefs).sub };
+}
+
 // ---------- lifting subtitles above the control bar ----------
 // Chrome ignores a line change on a cue that is already shown, and a cue whose line is set
 // while it is inactive is drawn at that line when it becomes active. So the player sets the
