@@ -2,17 +2,27 @@
 <html lang="uk">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http://127.0.0.1:* http://localhost:*; media-src 'self' data: blob: https: http://127.0.0.1:* http://localhost:*; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; worker-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0c1424">
+<meta name="description" content="FILMIX: сімейна бібліотека фільмів">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="FILMIX">
 <title>FILMIX</title>
-<style>
-  html, body { height: 100%; margin: 0; background: #0b0f1a; color: #f4f1e8;
-    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  main { min-height: 100%; display: grid; place-items: center; text-align: center; padding: 24px; box-sizing: border-box; }
-  h1 { margin: 0 0 8px; font-size: 40px; letter-spacing: 0.08em; color: #ffd500; }
-  p { margin: 0; font-size: 18px; opacity: 0.85; }
-</style>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/main.js"></script>
 </head>
 <body>
-<main><div><h1>FILMIX</h1><p>Сімейне кіно скоро буде тут.</p></div></main>
+<div id="app" class="app">
+  <main class="view"><div class="splash"><span class="brand-mark big">FILMIX</span></div></main>
+</div>
+<noscript><p class="noscript">Щоб дивитися FILMIX, увімкніть JavaScript у браузері.</p></noscript>
 </body>
 </html>

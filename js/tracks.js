@@ -1,0 +1,97 @@
+// Default audio / subtitle choice and subtitle lifting (pure). Tested by tests/tracks.test.js.
+//
+// audio: prefs.audio_lang, else Ukrainian, else the track marked default, else the first.
+// subs:  prefs.sub_lang when it exists and is not "off"; otherwise off, except that
+//        Ukrainian subtitles are switched on when the chosen audio is not Ukrainian.
+
+const norm = (l) => String(l || '').toLowerCase().split(/[-_]/)[0];
+
+/**
+ * @param {{lang?:string, default?:boolean}[]} audio
+ * @param {{lang?:string, forced?:boolean}[]} subs
+ * @param {{audio_lang?:string, sub_lang?:string}} prefs
+ * @returns {{audio:number, sub:number}} indexes; sub -1 = off, audio -1 = none
+ */
+export function chooseDefaultTracks(audio = [], subs = [], prefs = {}) {
+  const find = (list, lang) => (lang ? list.findIndex((t) => norm(t.lang) === norm(lang)) : -1);
+
+  let a = -1;
+  if (audio.length) {
+    a = find(audio, prefs?.audio_lang);
+    if (a < 0) a = find(audio, 'uk');
+    if (a < 0) a = audio.findIndex((t) => t.default);
+    if (a < 0) a = 0;
+  }
+
+  let s = -1;
+  const pref = norm(prefs?.sub_lang);
+  if (pref && pref !== 'off') s = find(subs, pref);
+  if (s < 0 && a >= 0 && norm(audio[a].lang) !== 'uk') s = find(subs, 'uk');
+  return { audio: a, sub: s };
+}
+
+// ---------- lifting subtitles above the control bar ----------
+// Chrome ignores a line change on a cue that is already shown, and a cue whose line is set
+// while it is inactive is drawn at that line when it becomes active. So the player sets the
+// line on every cue of the showing track and re-adds the active ones that changed.
+
+/**
+ * Height in px of one snapped cue line. Mirrors `.pl-video::cue` in css/app.css
+ * (font-size: clamp(18px, 4.2vmin, 40px); line-height: 1.3); keep the two in sync.
+ */
+export function cueLineHeightPx(viewportW, viewportH) {
+  const vmin = Math.min(viewportW, viewportH) / 100;
+  return Math.min(40, Math.max(18, 4.2 * vmin)) * 1.3;
+}
+
+/**
+ * Snapped line (negative = counted from the bottom) whose box ends at least `gapPx` above a
+ * control bar `barPx` tall. 'auto' when there is nothing to clear or no usable size.
+ */
+export function liftLine(barPx, lineHeightPx, gapPx = 8) {
+  if (!(barPx > 0) || !(lineHeightPx > 0)) return 'auto';
+  return -(Math.ceil((barPx + gapPx) / lineHeightPx) + 1);
+}
+
+/**
+ * Lines a cue takes on screen: explicit line breaks plus wrapping, estimated on the safe side
+ * (a cue that is lifted one line too far is fine; one that is too low hides under the bar).
+ * shortcut: average glyph width 0.6 em over 90% of the width; measure the box if it ever matters.
+ */
+export function cueTextLines(text, widthPx, fontPx) {
+  const parts = String(text || '').replace(/<[^>]*>/g, '').split('\n');
+  if (!(widthPx > 0) || !(fontPx > 0)) return Math.max(1, parts.length);
+  const perLine = Math.max(1, Math.floor((widthPx * 0.9) / (fontPx * 0.6)));
+  return parts.reduce((n, p) => n + Math.max(1, Math.ceil(p.length / perLine)), 0);
+}
+
+const lifted = new WeakSet();
+
+/**
+ * Put every cue of `track` on snapped `line` ('auto' restores the cues this function moved).
+ * Multi-line cues go up by their extra lines, because a snapped box grows downwards.
+ * Cues the subtitle file positioned itself are left alone. Returns the number of cues changed.
+ * @param {TextTrack} track
+ * @param {number|'auto'} line
+ * @param {(cue: VTTCue) => number} [linesOf]
+ */
+export function placeCues(track, line, linesOf = () => 1) {
+  const cues = track?.cues;
+  if (!cues) return 0;
+  const active = new Set(Array.from(track.activeCues || []));
+  let changed = 0;
+  for (const c of Array.from(cues)) {
+    if (!('line' in c)) continue;
+    const ours = lifted.has(c);
+    if (!ours && (c.snapToLines === false || c.line !== 'auto')) continue;
+    const want = line === 'auto' ? 'auto' : line - (Math.max(1, linesOf(c)) - 1);
+    if (c.line === want) continue;
+    try { c.line = want; } catch { continue; /* read-only on some engines */ }
+    if (want === 'auto') lifted.delete(c); else lifted.add(c);
+    changed += 1;
+    if (active.has(c)) {
+      try { track.removeCue(c); track.addCue(c); } catch { /* ignore */ }
+    }
+  }
+  return changed;
+}
