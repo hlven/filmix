@@ -1,221 +1,338 @@
-import { h, clear, icon, toast, confirmDialog } from '../dom.js';
+import { h, clear, icon, toast, confirmDialog, infoDialog, put } from '../dom.js';
 import { api } from '../api.js';
-import { getMe, invalidateCatalog } from '../store.js';
-import { formatBytes, episodeLabel, adminDeletePath } from '../util.js';
+import { invalidateCatalog } from '../store.js';
+import { formatBytes, adminDeletePath } from '../util.js';
+import { dayLabel, diskSummary, requestMovedText, episodeText } from '../logic.js';
+import { avatarEl } from '../avatars.js';
+import { field, formError } from '../forms.js';
+import { qrSvg } from '../qr.js';
+import { requestCard, STATUS } from './requests.js';
 
-export async function render(root) {
-  const page = h('div', { class: 'admin' }, h('h1', { class: 'page-title', text: 'Керування' }));
-  root.append(page);
-  const disk = h('section', { class: 'panel', 'aria-busy': 'true' }, h('h2', { class: 'panel-title', text: 'Диск сервера' }), h('span', { class: 'skel skel-line' }));
-  const items = h('section', { class: 'panel' }, h('h2', { class: 'panel-title', text: 'Фільми й серіали' }), h('span', { class: 'skel skel-line' }));
-  const profiles = h('section', { class: 'panel' }, h('h2', { class: 'panel-title', text: 'Профілі' }));
-  const pw = h('section', { class: 'panel' }, h('h2', { class: 'panel-title', text: 'Сімейний пароль' }));
-  page.append(disk, items, profiles, pw);
+// Usability review: one section at a time instead of one very long page.
+const SECTIONS = [
+  ['people', 'Люди', 'Хто має акаунт, дитячі акаунти, скинути пароль.'],
+  ['invite', 'Запрошення', 'Посилання, за яким рідні створюють акаунт.'],
+  ['requests', 'Прохання', 'Які фільми просять додати, і ваша відповідь.'],
+  ['titles', 'Фільми', 'Назви, описи, трейлери; видалити фільм або серію.'],
+  ['space', 'Місце', 'Скільки місця займають фільми на сервері.'],
+];
 
-  await Promise.all([drawDisk(disk), drawItems(items, disk), drawProfiles(profiles)]);
-  drawPassword(pw);
+export async function render(root, { me, args }) {
+  document.title = 'Керування – FILMIX';
+  const cur = SECTIONS.find(([k]) => k === args[0]) || SECTIONS[0];
+  const sec = h('section', { class: 'panel', 'aria-labelledby': 'a-sec', dataset: { h: 'a-sec', title: cur[1] } },
+    h('h2', { id: 'a-sec', text: cur[1] }), h('p', { class: 'muted', text: 'Завантаження…' }));
+  root.append(h('div', { class: 'page' }, h('h1', { text: 'Керування' }),
+    h('nav', { class: 'adm-tabs', 'aria-label': 'Розділи керування' }, SECTIONS.map(([k, t]) =>
+      h('a', { class: 'chip', href: `#/admin/${k}`, 'aria-current': k === cur[0] ? 'true' : null, text: t }))),
+    h('p', { class: 'adm-help', text: cur[2] }),
+    sec));
+  const refreshDisk = () => {};
+  const draw = {
+    people: () => drawUsers(sec, me?.user), invite: () => drawInvite(sec), requests: () => drawRequests(sec),
+    titles: () => drawItems(sec, refreshDisk), space: () => drawDisk(sec),
+  }[cur[0]];
+  await draw().catch((e) => { if (e.status !== 0) clear(sec).append(head(sec), h('p', { class: 'form-err', text: 'Не вдалося завантажити.' })); });
 }
 
-async function drawDisk(sec) {
-  const s = await api('/api/admin/stats');
-  clear(sec).removeAttribute('aria-busy');
-  const total = s.disk_total_bytes || 1;
-  const used = Math.max(0, total - s.disk_free_bytes);
-  const other = Math.max(0, used - s.library_bytes - s.incoming_bytes);
-  const pct = (n) => `${Math.max(0, Math.min(100, (n / total) * 100)).toFixed(2)}%`;
-  const low = s.disk_free_bytes < s.min_free_bytes * 1.2;
-  sec.append(
-    h('h2', { class: 'panel-title', text: 'Диск сервера' }),
-    h('div', { class: 'disk', role: 'img', 'aria-label': `Вільно ${formatBytes(s.disk_free_bytes)} з ${formatBytes(total)}` },
-      h('span', { class: 'disk-lib', style: { width: pct(s.library_bytes) } }),
-      h('span', { class: 'disk-inc', style: { width: pct(s.incoming_bytes) } }),
-      h('span', { class: 'disk-other', style: { width: pct(other) } }),
-      h('span', { class: 'disk-min', style: { left: `calc(100% - ${pct(s.min_free_bytes)})` }, title: 'Мінімум вільного місця' })),
-    h('ul', { class: 'disk-legend' },
-      h('li', null, h('i', { class: 'sw sw-lib' }), `Бібліотека: ${formatBytes(s.library_bytes)} з ліміту ${formatBytes(s.library_cap_bytes)}`),
-      s.incoming_bytes ? h('li', null, h('i', { class: 'sw sw-inc' }), `Завантажується: ${formatBytes(s.incoming_bytes)}`) : null,
-      h('li', null, h('i', { class: 'sw sw-other' }), `Інше на диску: ${formatBytes(other)}`),
-      h('li', { class: low ? 'warn' : '' }, h('i', { class: 'sw sw-free' }), `Вільно: ${formatBytes(s.disk_free_bytes)} (мінімум ${formatBytes(s.min_free_bytes)})`)),
-    h('p', { class: 'muted', text: `Назв у бібліотеці: ${s.items ?? 0}` }));
+const head = (sec) => h('h2', { id: sec.dataset.h, text: sec.dataset.title });
+
+// ---------- users ----------
+async function drawUsers(sec, self) {
+  const r = await api('/api/admin/users');
+  const list = h('ul', { class: 'adm-list' });
+  clear(sec).append(head(sec), list);
+  for (const u of r.users || []) list.append(userRow(u, self, list));
 }
 
-async function drawItems(sec, diskSec) {
+function userRow(u, self, list) {
+  const sw = (key, label, help) => {
+    const input = h('input', { type: 'checkbox', id: `u-${u.id}-${key}`, checked: !!u[key] });
+    input.addEventListener('change', async () => {
+      try {
+        Object.assign(u, await api(`/api/admin/users/${encodeURIComponent(u.id)}`, { method: 'PATCH', body: { [key]: input.checked } }));
+        toast('Збережено');
+      } catch (e) {
+        input.checked = !input.checked;
+        toast(e.code === 'last_admin' ? 'Це єдиний адміністратор: спершу призначте іншого.' : 'Не вдалося змінити.');
+      }
+    });
+    return h('label', { class: 'switch', for: input.id }, input, h('span', { class: 'track', 'aria-hidden': 'true' }),
+      h('span', { class: 'txt' }, h('b', { text: label }), h('small', { text: help })));
+  };
+  // Plain sentences, no declined names (the name always stands in quotes after a noun).
+  const seen = u.last_seen_at ? `Останній вхід: ${dayLabel(u.last_seen_at).toLowerCase()}.` : 'Ще жодного входу.';
+  const facts = `${seen} Переглянуто назв: ${u.titles_watched ?? 0}. Пристроїв, де виконано вхід: ${u.sessions ?? 0}.`;
+  const reset = h('button', { class: 'btn btn-plain btn-sm', type: 'button' }, icon('key'), 'Скинути пароль');
+  reset.addEventListener('click', async () => {
+    const ok = await confirmDialog({ title: `Скинути пароль для «${u.name}»?`, text: 'Буде створено тимчасовий пароль. На всіх пристроях цієї людини доведеться увійти знову.', ok: 'Скинути' });
+    if (!ok) return;
+    try {
+      const r = await api(`/api/admin/users/${encodeURIComponent(u.id)}/reset-password`, { method: 'POST' });
+      await infoDialog({
+        title: `Тимчасовий пароль для «${u.name}»`,
+        text: 'Передайте цей пароль. Він показується лише зараз. Після входу FILMIX попросить придумати новий пароль.',
+        big: r.temp_password, copy: true,
+      });
+    } catch { toast('Не вдалося скинути пароль.'); }
+  });
+  const del = self?.id === u.id ? null : h('button', { class: 'btn btn-danger-quiet btn-sm', type: 'button' }, icon('trash'), 'Видалити');
+  const li = h('li', { class: 'adm-item' },
+    h('div', { class: 'adm-main' }, avatarEl(u.avatar),
+      h('div', null, h('strong', { text: `${u.name}${self?.id === u.id ? ' (ви)' : ''}` }),
+        h('span', { class: 'muted', text: facts }))),
+    h('div', { class: 'adm-sub' },
+      sw('kids', 'Дитячий акаунт', 'Бачить лише мультфільми й фільми для дітей, без ТБ.'),
+      sw('is_admin', 'Адміністратор', 'Може відкривати «Керування»: люди, прохання, фільми.')),
+    h('div', { class: 'adm-actions' }, reset, del));
+  del?.addEventListener('click', async () => {
+    const ok = await confirmDialog({ title: `Видалити акаунт «${u.name}»?`, text: 'Зникнуть історія, список і прохання цієї людини. Повернути не вийде.', ok: 'Видалити', danger: true });
+    if (!ok) return;
+    try {
+      await api(`/api/admin/users/${encodeURIComponent(u.id)}`, { method: 'DELETE' });
+      li.remove();
+      toast('Акаунт видалено');
+      list.querySelector('button')?.focus();
+    } catch (e) { toast(e.code === 'last_admin' ? 'Не можна видалити єдиного адміністратора.' : 'Не вдалося видалити.'); }
+  });
+  return li;
+}
+
+// ---------- invite ----------
+async function drawInvite(sec) {
+  const r = await api('/api/admin/invite');
+  // Web Share where the phone has it (Viber, Telegram, SMS...), else copy.
+  const canShare = typeof navigator.share === 'function';
+  const share = canShare ? h('button', { class: 'btn btn-main', type: 'button' }, icon('share'), 'Надіслати запрошення') : null;
+  share?.addEventListener('click', async () => {
+    try { await navigator.share({ title: 'FILMIX', text: 'Запрошення до сімейного FILMIX. Відкрийте посилання і створіть акаунт:', url: r.link }); } catch { /* closed */ }
+  });
+  const copy = h('button', { class: canShare ? 'btn btn-plain' : 'btn btn-main', type: 'button' }, icon('copy'), 'Копіювати посилання');
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(r.link); toast('Посилання скопійовано'); } catch {
+      const sel = getSelection(); const range = document.createRange(); range.selectNodeContents(linkText); sel.removeAllRanges(); sel.addRange(range);
+      toast('Виділено. Скопіюйте вручну.');
+    }
+  });
+  const rotate = h('button', { class: 'btn btn-text', type: 'button', text: 'Створити нове запрошення' });
+  rotate.addEventListener('click', async () => {
+    const ok = await confirmDialog({ title: 'Створити нове запрошення?', text: 'Старе посилання і код перестануть працювати. Наявні акаунти залишаться.', ok: 'Створити' });
+    if (!ok) return;
+    try { await api('/api/admin/invite/rotate', { method: 'POST' }); await drawInvite(sec); toast('Нове запрошення готове'); } catch { toast('Не вдалося.'); }
+  });
+  const linkText = h('p', { class: 'link-text', text: r.link });
+  clear(sec).append(head(sec), h('div', { class: 'invite' },
+    h('p', { class: 'muted', text: `Надішліть це посилання рідним або покажіть QR-код. Хто відкриє посилання, зможе створити акаунт. Код запрошення: ${r.code}` }),
+    linkText,
+    h('div', { class: 'form-row' }, share, copy, rotate),
+    h('div', { class: 'qr' }, qrSvg(r.link, 'QR-код запрошення'))));
+}
+
+// ---------- requests ----------
+async function drawRequests(sec, status = 'new') {
+  const r = await api(`/api/admin/requests${status ? `?status=${status}` : ''}`);
+  const filter = h('div', { class: 'seasons', role: 'group', 'aria-label': 'Які прохання показати' },
+    [['new', 'Нові'], ['added', 'Додані'], ['declined', 'Відхилені'], ['', 'Усі']].map(([v, t]) =>
+      h('button', { class: 'chip', type: 'button', 'aria-pressed': String(v === status), text: t, onclick: () => drawRequests(sec, v).catch(() => toast('Не вдалося завантажити.')) })));
+  const list = h('ul', { class: 'req-list' });
+  clear(sec).append(head(sec), filter, list);
+  const items = r.items || [];
+  if (!items.length) list.append(h('li', { class: 'muted', text: 'Прохань немає.' }));
+  for (const q of items) list.append(requestRow(q, status, list));
+}
+
+// Saving one request touches only that card, so replies typed into other cards stay.
+function requestRow(q, filter, list) {
+  const sel = h('select', { name: 'status' }, Object.entries(STATUS).map(([v, t]) => h('option', { value: v, text: t })));
+  sel.value = q.status;
+  const reply = h('textarea', { name: 'reply', rows: '2', maxlength: '300' });
+  reply.value = q.reply || '';
+  const save = h('button', { class: 'btn btn-main btn-sm', type: 'submit', text: 'Зберегти' });
+  const del = h('button', { class: 'btn btn-danger-quiet btn-sm', type: 'button' }, icon('trash'), 'Видалити');
+  const form = h('form', { class: 'adm-sub', novalidate: true },
+    field(`rq-${q.id}-s`, 'Стан', sel, { select: true }),
+    field(`rq-${q.id}-r`, 'Відповідь (бачить автор)', reply),
+    h('div', { class: 'adm-actions' }, save, del));
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      const saved = await api(`/api/admin/requests/${encodeURIComponent(q.id)}`, { method: 'PATCH', body: { status: sel.value, reply: reply.value.trim() } });
+      toast(requestMovedText(saved?.status || sel.value, filter));
+      const moved = filter && (saved?.status || sel.value) !== filter;
+      if (moved) { card.remove(); if (!list.children.length) list.append(h('li', { class: 'muted', text: 'Прохань немає.' })); return; }
+      const fresh = requestRow({ ...q, ...saved }, filter, list);
+      card.replaceWith(fresh);
+    } catch { formError(form, 'Не вдалося зберегти.'); }
+  });
+  del.addEventListener('click', async () => {
+    if (!await confirmDialog({ title: 'Видалити прохання?', text: `«${q.title}», автор: ${q.user?.name || 'невідомо'}.`, ok: 'Видалити', danger: true })) return;
+    try {
+      await api(`/api/admin/requests/${encodeURIComponent(q.id)}`, { method: 'DELETE' });
+      card.remove();
+      if (!list.children.length) list.append(h('li', { class: 'muted', text: 'Прохань немає.' }));
+      toast('Видалено');
+    } catch { toast('Не вдалося видалити.'); }
+  });
+  const card = requestCard(q, { showUser: true, extra: form, linkAdded: false });
+  return card;
+}
+
+// ---------- titles ----------
+async function drawItems(sec, refreshDisk) {
   const r = await api('/api/admin/items');
   const list = r.items || [];
-  clear(sec).append(h('h2', { class: 'panel-title', text: 'Фільми й серіали' }));
+  clear(sec).append(head(sec));
   if (!list.length) { sec.append(h('p', { class: 'muted', text: 'Поки нічого. Додайте фільми через імпорт на комп’ютері.' })); return; }
   const ul = h('ul', { class: 'adm-list' });
-  for (const it of list) {
-    const info = h('span', { class: 'muted' });
-    const drawInfo = () => { info.textContent = [it.year, it.type === 'series' ? `серіал, серій: ${it.episodes_count || 0}` : 'фільм', formatBytes(it.size_bytes)].filter(Boolean).join(' · '); };
-    drawInfo();
-    const isSeries = it.type === 'series';
-    const li = h('li', { class: 'adm-item' },
-      h('div', { class: 'adm-main' }, h('strong', { text: it.title }), info),
-      h('div', { class: 'adm-actions' },
-        isSeries ? h('button', {
-          class: 'btn btn-ghost btn-sm', 'aria-expanded': 'false',
-          onclick: (ev) => toggleEpisodes(li, it, ev.currentTarget, drawInfo, diskSec),
-        }, icon('next'), h('span', { text: 'Серії' })) : null,
-        h('button', { class: 'btn btn-ghost btn-sm', onclick: () => editItem(li, it, sec, diskSec) }, icon('edit'), h('span', { text: 'Змінити' })),
-        h('button', {
-          class: 'btn btn-danger-quiet btn-sm',
-          onclick: async () => {
-            const ok = await confirmDialog({ title: `Видалити «${it.title}»?`, text: `Файли (${formatBytes(it.size_bytes)}) буде стерто із сервера назавжди, разом із переглядами.`, ok: 'Видалити', danger: true });
-            if (!ok) return;
-            try {
-              const d = await api(adminDeletePath(it.id), { method: 'DELETE' });
-              toast(`Видалено. Звільнено ${formatBytes(d.freed_bytes)}.`);
-              invalidateCatalog();
-              li.remove();
-              drawDisk(diskSec).catch(() => {});
-            } catch { toast('Не вдалося видалити.'); }
-          },
-        }, icon('trash'), h('span', { text: 'Видалити' }))));
-    ul.append(li);
-  }
+  for (const it of list) ul.append(itemRow(it, sec, refreshDisk));
   sec.append(ul);
 }
 
+function itemRow(it, sec, refreshDisk) {
+  const info = h('span', { class: 'muted' });
+  const drawInfo = () => {
+    info.textContent = `${it.type === 'series' ? `Серіал, серій: ${it.episodes_count || 0}` : 'Фільм'}${it.year ? `, ${it.year}` : ''}. ${formatBytes(it.size_bytes)}`;
+  };
+  drawInfo();
+  const li = h('li', { class: 'adm-item' });
+  const eps = it.type === 'series' ? h('button', { class: 'btn btn-plain btn-sm', type: 'button', 'aria-expanded': 'false' }, icon('chev'), 'Серії') : null;
+  const edit = h('button', { class: 'btn btn-plain btn-sm', type: 'button' }, icon('edit'), 'Змінити');
+  const del = h('button', { class: 'btn btn-danger-quiet btn-sm', type: 'button' }, icon('trash'), 'Видалити');
+  put(li, h('div', { class: 'adm-main' }, h('div', null, h('strong', { text: it.title }), info)), h('div', { class: 'adm-actions' }, eps, edit, del));
+  eps?.addEventListener('click', () => toggleEpisodes(li, it, eps, drawInfo, refreshDisk));
+  edit.addEventListener('click', () => editItem(li, it, sec, refreshDisk));
+  del.addEventListener('click', async () => {
+    const ok = await confirmDialog({ title: `Видалити «${it.title}»?`, text: `Файли (${formatBytes(it.size_bytes)}) буде стерто із сервера назавжди, разом із переглядами.`, ok: 'Видалити', danger: true });
+    if (!ok) return;
+    try {
+      const d = await api(adminDeletePath(it.id), { method: 'DELETE' });
+      toast(`Видалено. Звільнено ${formatBytes(d.freed_bytes)}.`);
+      invalidateCatalog();
+      li.remove();
+      refreshDisk();
+    } catch { toast('Не вдалося видалити.'); }
+  });
+  return li;
+}
+
 /** Episode list of a series with a delete button per episode (DELETE ...?episode_id=). */
-async function toggleEpisodes(li, it, btn, drawInfo, diskSec) {
+async function toggleEpisodes(li, it, btn, drawInfo, refreshDisk) {
   const open = li.querySelector('.adm-eps');
   if (open) { open.remove(); btn.setAttribute('aria-expanded', 'false'); return; }
   let meta;
   try { meta = await api(`/api/admin/items/${encodeURIComponent(it.id)}/meta`); } catch { toast('Не вдалося відкрити.'); return; }
   if (li.querySelector('.adm-eps')) return; // a second click arrived while loading
-  const eps = meta.episodes || [];
   const ul = h('ul', { class: 'adm-list adm-eps', 'aria-label': `Серії «${it.title}»` });
-  if (!eps.length) ul.append(h('li', { class: 'adm-item muted', text: 'Серій немає.' }));
-  for (const ep of eps) {
-    const label = [episodeLabel(ep), ep.title].filter(Boolean).join(' · ');
+  const none = () => { if (!ul.children.length) ul.append(h('li', { class: 'adm-item muted', text: 'Серій немає.' })); };
+  for (const ep of meta.episodes || []) {
+    const epName = episodeText(ep.season, ep.episode);
+    const label = `${epName}${ep.title ? `. ${ep.title}` : ''}`;
     const size = ep.media?.size_bytes || 0;
+    const b = h('button', { class: 'btn btn-danger-quiet btn-sm', type: 'button', 'aria-label': `Видалити серію ${label}` }, icon('trash'), 'Видалити');
     const row = h('li', { class: 'adm-item' },
-      h('div', { class: 'adm-main' }, h('span', { text: label }), size ? h('span', { class: 'muted', text: formatBytes(size) }) : null),
-      h('div', { class: 'adm-actions' }, h('button', {
-        class: 'btn btn-danger-quiet btn-sm', 'aria-label': `Видалити серію ${label}`,
-        onclick: async () => {
-          const ok = await confirmDialog({
-            title: `Видалити серію ${episodeLabel(ep)}?`,
-            text: `«${it.title}», ${label}${size ? ` (${formatBytes(size)})` : ''}: файли серії буде стерто із сервера назавжди, разом із переглядами. Інші серії залишаться.`,
-            ok: 'Видалити серію',
-            danger: true,
-          });
-          if (!ok) return;
-          try {
-            const d = await api(adminDeletePath(it.id, ep.id), { method: 'DELETE' });
-            toast(`Серію видалено. Звільнено ${formatBytes(d.freed_bytes)}.`);
-            invalidateCatalog();
-            row.remove();
-            it.episodes_count = Math.max(0, (it.episodes_count || 1) - 1);
-            it.size_bytes = Math.max(0, (it.size_bytes || 0) - (d.freed_bytes || 0));
-            drawInfo();
-            if (!ul.children.length) ul.append(h('li', { class: 'adm-item muted', text: 'Серій немає.' }));
-            drawDisk(diskSec).catch(() => {});
-          } catch { toast('Не вдалося видалити серію.'); }
-        },
-      }, icon('trash'), h('span', { text: 'Видалити' }))));
+      h('div', { class: 'adm-main' }, h('div', null, h('strong', { text: label }), size ? h('span', { class: 'muted', text: formatBytes(size) }) : null)),
+      h('div', { class: 'adm-actions' }, b));
+    b.addEventListener('click', async () => {
+      const ok = await confirmDialog({
+        title: `Видалити: ${epName.toLowerCase()}?`,
+        text: `«${it.title}», ${label}${size ? ` (${formatBytes(size)})` : ''}: файли серії буде стерто із сервера назавжди, разом із переглядами. Інші серії залишаться.`,
+        ok: 'Видалити серію', danger: true,
+      });
+      if (!ok) return;
+      try {
+        const d = await api(adminDeletePath(it.id, ep.id), { method: 'DELETE' });
+        toast(`Серію видалено. Звільнено ${formatBytes(d.freed_bytes)}.`);
+        invalidateCatalog();
+        row.remove();
+        it.episodes_count = Math.max(0, (it.episodes_count || 1) - 1);
+        it.size_bytes = Math.max(0, (it.size_bytes || 0) - (d.freed_bytes || 0));
+        drawInfo();
+        none();
+        refreshDisk();
+      } catch { toast('Не вдалося видалити серію.'); }
+    });
     ul.append(row);
   }
+  none();
   li.append(ul);
   btn.setAttribute('aria-expanded', 'true');
 }
 
-async function editItem(li, it, sec, diskSec) {
+const trailerLink = (t) => (t?.key ? `https://youtu.be/${t.key}` : '');
+
+async function editItem(li, it, sec, refreshDisk) {
   if (li.querySelector('form')) return;
   let meta;
   try { meta = await api(`/api/admin/items/${encodeURIComponent(it.id)}/meta`); } catch { toast('Не вдалося відкрити.'); return; }
-  const f = (id, label, el) => h('div', { class: 'field' }, h('label', { class: 'field-label', for: id, text: label }), el);
   const uid = `e-${it.id}`;
-  const title = h('input', { id: `${uid}-t`, class: 'field-input', value: meta.title || '', required: true });
-  const orig = h('input', { id: `${uid}-o`, class: 'field-input', value: meta.original_title || '' });
-  const year = h('input', { id: `${uid}-y`, class: 'field-input', inputmode: 'numeric', value: meta.year ?? '' });
-  const overview = h('textarea', { id: `${uid}-d`, class: 'field-input', rows: '4' });
+  const title = h('input', { value: meta.title || '', maxlength: '300' });
+  const orig = h('input', { value: meta.original_title || '', maxlength: '300' });
+  const year = h('input', { inputmode: 'numeric', value: meta.year ?? '' });
+  const overview = h('textarea', { rows: '4' });
   overview.value = meta.overview || '';
-  const genres = h('input', { id: `${uid}-g`, class: 'field-input', value: (meta.genres || []).join(', ') });
-  const kids = h('input', { type: 'checkbox', id: `${uid}-k`, class: 'switch-input', checked: !!meta.kids });
-  const msg = h('p', { class: 'form-msg', role: 'alert' });
-  const form = h('form', { class: 'adm-edit', novalidate: true },
-    f(`${uid}-t`, 'Назва українською', title),
-    f(`${uid}-o`, 'Оригінальна назва', orig),
-    f(`${uid}-y`, 'Рік', year),
-    f(`${uid}-g`, 'Жанри, через кому', genres),
-    f(`${uid}-d`, 'Опис', overview),
-    h('label', { class: 'switch', for: `${uid}-k` }, kids, h('span', { class: 'switch-track', 'aria-hidden': 'true' }), h('span', { class: 'switch-text' }, h('strong', { text: 'Для дітей' }))),
-    msg,
-    h('div', { class: 'form-actions' },
-      h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => form.remove(), text: 'Скасувати' }),
-      h('button', { type: 'submit', class: 'btn btn-primary', text: 'Зберегти' })));
+  const genres = h('input', { value: (meta.genres || []).join(', ') });
+  const oldTrailer = trailerLink(meta.trailer);
+  const trailer = h('input', { type: 'url', inputmode: 'url', value: oldTrailer, placeholder: 'https://www.youtube.com/watch?v=…', spellcheck: 'false' });
+  const kids = h('input', { type: 'checkbox', id: `${uid}-k`, checked: !!meta.kids });
+  const age = h('select', null, [['', 'Не вказано'], ['0+', '0+'], ['6+', '6+'], ['12+', '12+'], ['16+', '16+'], ['18+', '18+']].map(([v, t]) => h('option', { value: v, text: t })));
+  age.value = meta.age_rating || '';
+  const directors = h('input', { value: (meta.directors || []).join(', ') });
+  const cast = h('input', { value: (meta.cast || []).join(', ') });
+  const cancel = h('button', { type: 'button', class: 'btn btn-plain', text: 'Скасувати' });
+  const form = h('form', { class: 'adm-sub', novalidate: true },
+    field(`${uid}-t`, 'Назва українською', title),
+    field(`${uid}-o`, 'Оригінальна назва', orig),
+    field(`${uid}-y`, 'Рік', year),
+    field(`${uid}-g`, 'Жанри, через кому', genres),
+    field(`${uid}-d`, 'Опис', overview),
+    field(`${uid}-tr`, 'Трейлер на YouTube', trailer, { hint: 'Посилання на відео. Порожнє поле прибирає трейлер.' }),
+    field(`${uid}-a`, 'Вік', age, { select: true }),
+    field(`${uid}-dr`, 'Режисер, через кому', directors, { hint: 'До 5 імен.' }),
+    field(`${uid}-c`, 'У ролях, через кому', cast, { hint: 'До 8 імен.' }),
+    h('label', { class: 'switch', for: kids.id }, kids, h('span', { class: 'track', 'aria-hidden': 'true' }), h('span', { class: 'txt' }, h('b', { text: 'Для дітей' }))),
+    h('div', { class: 'adm-actions' }, cancel, h('button', { type: 'submit', class: 'btn btn-main', text: 'Зберегти' })));
+  cancel.addEventListener('click', () => form.remove());
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const y = year.value.trim();
-    if (!title.value.trim()) { msg.textContent = 'Назва потрібна.'; return; }
-    if (y && !/^\d{4}$/.test(y)) { msg.textContent = 'Рік: чотири цифри, наприклад 2024.'; return; }
+    if (!title.value.trim()) { formError(form, 'Назва потрібна.'); return; }
+    if (y && !/^\d{4}$/.test(y)) { formError(form, 'Рік: чотири цифри, наприклад 2024.'); return; }
     const body = {
-      title: title.value.trim(),
-      original_title: orig.value.trim(),
-      year: y ? Number(y) : null,
-      overview: overview.value.trim(),
-      genres: genres.value.split(',').map((g) => g.trim()).filter(Boolean),
-      kids: kids.checked,
+      title: title.value.trim(), original_title: orig.value.trim(), year: y ? Number(y) : null,
+      overview: overview.value.trim(), genres: genres.value.split(',').map((g) => g.trim()).filter(Boolean), kids: kids.checked,
     };
+    const tr = trailer.value.trim();
+    if (tr !== oldTrailer) body.trailer_url = tr || null; // sent only when changed
+    // v2.2 fields, also only when changed (an older server refuses unknown keys)
+    const names = (el, n) => el.value.split(',').map((x) => x.trim()).filter(Boolean).slice(0, n);
+    if ((age.value || null) !== (meta.age_rating || null)) body.age_rating = age.value || null;
+    const dr = names(directors, 5), cs = names(cast, 8);
+    if (dr.join('|') !== (meta.directors || []).join('|')) body.directors = dr;
+    if (cs.join('|') !== (meta.cast || []).join('|')) body.cast = cs;
     try {
       await api(`/api/admin/items/${encodeURIComponent(it.id)}`, { method: 'PATCH', body });
       invalidateCatalog();
-      toast('Збережено.');
-      await drawItems(sec, diskSec);
-    } catch { msg.textContent = 'Не вдалося зберегти.'; }
+      toast('Збережено');
+      await drawItems(sec, refreshDisk);
+    } catch (e) {
+      formError(form, e.status === 400 && 'trailer_url' in body ? 'Посилання на трейлер не підходить: потрібне посилання на відео YouTube.' : 'Не вдалося зберегти.');
+    }
   });
   li.append(form);
   title.focus();
 }
 
-async function drawProfiles(sec) {
-  const me = await getMe(true);
-  clear(sec).append(h('h2', { class: 'panel-title', text: 'Профілі' }));
-  if (!me.profiles?.length) { sec.append(h('p', { class: 'muted', text: 'Профілів ще немає.' })); return; }
-  const ul = h('ul', { class: 'adm-list' });
-  for (const p of me.profiles) {
-    const li = h('li', { class: 'adm-item' },
-      h('div', { class: 'adm-main' }, h('strong', null, `${p.avatar || '🙂'} ${p.name}`), p.kids ? h('span', { class: 'muted', text: 'дитячий' }) : null),
-      h('div', { class: 'adm-actions' }, h('button', {
-        class: 'btn btn-danger-quiet btn-sm',
-        onclick: async () => {
-          const ok = await confirmDialog({ title: `Видалити профіль «${p.name}»?`, text: 'Історію переглядів цього профілю буде втрачено.', ok: 'Видалити', danger: true });
-          if (!ok) return;
-          try {
-            await api(`/api/profiles/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
-            li.remove();
-            toast('Профіль видалено.');
-            getMe(true).catch(() => {});
-          } catch { toast('Не вдалося видалити профіль.'); }
-        },
-      }, icon('trash'), h('span', { text: 'Видалити' }))));
-    ul.append(li);
-  }
-  sec.append(ul);
-}
-
-function drawPassword(sec) {
-  const input = h('input', { id: 'fampw', class: 'field-input', type: 'text', minlength: '6', autocomplete: 'new-password', autocapitalize: 'none', spellcheck: 'false' });
-  const msg = h('p', { class: 'form-msg', role: 'alert' });
-  const form = h('form', { class: 'pw-form', novalidate: true },
-    h('p', { class: 'muted', text: 'Новий пароль знадобиться для входу на нових пристроях.' }),
-    h('label', { class: 'field-label', for: 'fampw', text: 'Новий пароль, щонайменше 6 символів' }),
-    input, msg,
-    h('div', { class: 'form-actions' }, h('button', { type: 'submit', class: 'btn btn-primary', text: 'Змінити пароль' })));
-  form.addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const v = input.value.trim();
-    if (v.length < 6) { msg.textContent = 'Пароль закороткий: потрібно щонайменше 6 символів.'; return; }
-    const ok = await confirmDialog({ title: 'Змінити сімейний пароль?', text: 'Старий пароль і старе посилання-запрошення перестануть працювати.', ok: 'Змінити' });
-    if (!ok) return;
-    try {
-      await api('/api/admin/family-password', { method: 'POST', body: { password: v } });
-      input.value = '';
-      msg.textContent = '';
-      toast('Пароль змінено.');
-    } catch { msg.textContent = 'Не вдалося змінити пароль.'; }
-  });
-  sec.append(form);
+// ---------- space ----------
+async function drawDisk(sec) {
+  const s = await api('/api/admin/stats');
+  const sum = diskSummary(s);
+  const cap = s.library_cap_bytes || 1;
+  const pct = Math.max(0, Math.min(100, (s.library_bytes / cap) * 100));
+  clear(sec).append(head(sec),
+    sum.warning ? h('p', { class: 'warn-box', role: 'alert', text: sum.warning }) : null,
+    // One bar: how much of the allowed space the films use.
+    h('div', { class: 'disk', role: 'img', 'aria-label': sum.lines[0] },
+      h('span', { class: 'd-lib', style: { width: `${pct.toFixed(1)}%`, background: s.library_bytes > cap ? 'var(--kalyna-text)' : null } })),
+    h('div', { class: 'disk-lines' }, sum.lines.map((t) => h('p', { text: t })),
+      h('p', { class: 'muted', text: `Фільмів і серіалів у бібліотеці: ${s.items ?? 0}.` })));
 }

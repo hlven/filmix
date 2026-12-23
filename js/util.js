@@ -76,12 +76,13 @@ export function searchItems(items, query) {
     .map((x) => x.it);
 }
 
-export const RESUME_MIN_S = 30;
+/** Below this many seconds there is no place worth keeping. */
+export const RESUME_MIN_S = 5;
 
-/** Server rule (SPEC 4.2), mirrored for optimistic UI. */
+/** Server rule (usability round): the last min(180 s, max(20 s, 7 %)) counts as watched. */
 export function isFinished(position, duration) {
   if (!(duration > 0)) return false;
-  return position >= duration - Math.max(180, 0.05 * duration);
+  return position >= duration - Math.min(180, Math.max(20, 0.07 * duration));
 }
 
 /** Should the player / title page offer "Продовжити з ..."? */

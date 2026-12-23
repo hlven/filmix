@@ -126,8 +126,8 @@ export function mediaUrl(path) {
   return state.mt?.mt ? withParam(abs, 'mt', state.mt.mt) : abs;
 }
 
-/** Best-effort logout; the local token is dropped either way. */
-export async function logout() {
-  try { await api('/api/logout', { method: 'POST', quiet: true }); } catch { /* ignore */ }
+/** Best-effort logout (this device, or all=true for every device); the local token is dropped either way. */
+export async function logout(all = false) {
+  try { await api(all ? '/api/logout-all' : '/api/logout', { method: 'POST', quiet: true }); } catch { /* ignore */ }
   clearToken();
 }

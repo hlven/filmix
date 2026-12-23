@@ -1,23 +1,37 @@
-// Boot, routing, navigation, offline screen.
+// Boot, routing, navigation, invite links, offline screen.
 import { applyOverride } from './discovery.js';
-import { storage, discover, setHandlers, hasToken, setToken, api, ApiError, getBase } from './api.js';
-import { getMe, peekMe, resetStore, setMe } from './store.js';
-import { h, clear, icon, toast } from './dom.js';
+import { storage, discover, setHandlers, hasToken, ApiError, getBase } from './api.js';
+import { getMe, peekMe, resetStore, getPrefs, getDiscoverHome } from './store.js';
+import { h, clear, icon } from './dom.js';
+import { avatarEl } from './avatars.js';
+import { inviteToKeep, canSeeTv } from './logic.js';
+import { finishStitches } from './stitch.js';
 
 const views = {
   login: () => import('./views/login.js'),
-  profiles: () => import('./views/profiles.js'),
+  join: () => import('./views/join.js'),
   home: () => import('./views/home.js'),
-  title: () => import('./views/title.js'),
+  catalog: () => import('./views/catalog.js'),
   search: () => import('./views/search.js'),
+  title: () => import('./views/title.js'),
+  history: () => import('./views/history.js'),
+  list: () => import('./views/list.js'),
+  requests: () => import('./views/requests.js'),
+  tv: () => import('./views/tv.js'),
+  me: () => import('./views/me.js'),
   admin: () => import('./views/admin.js'),
   play: () => import('./views/player.js'),
+  password: () => import('./views/password.js'),
+  discover: () => import('./views/discover.js'),
 };
+const PUBLIC = new Set(['login', 'join']);
+const NO_CHROME = new Set(['login', 'join', 'play', 'password']);
 
 const root = document.getElementById('app');
-const nav = h('nav', { class: 'nav', 'aria-label': 'Головне меню' });
-const view = h('main', { class: 'view', id: 'view', tabindex: '-1' });
-root.replaceChildren(nav, view);
+const top = h('header', { class: 'top' });
+const view = h('main', { class: 'view', id: 'main', tabindex: '-1' });
+const tabs = h('nav', { class: 'tabs', 'aria-label': 'Розділи' });
+root.replaceChildren(h('a', { class: 'skip', href: '#main', text: 'До вмісту', onclick: (e) => { e.preventDefault(); view.focus(); } }), top, view, tabs);
 
 let cleanup = null;
 let offline = false;
@@ -45,6 +59,12 @@ export function setHashSilently(hash) {
   history.replaceState(null, '', hash);
 }
 
+/** Back to the previous FILMIX screen, else to `fallback`. */
+export function goBack(fallback = '#/') {
+  if (canGoBack()) history.back();
+  else go(fallback, { replace: true });
+}
+
 function parseHash() {
   const raw = location.hash.replace(/^#\/?/, '');
   const [pathPart, qs] = raw.split('?');
@@ -54,53 +74,87 @@ function parseHash() {
   return { name: parts[0] || 'home', args: parts.slice(1), query: new URLSearchParams(qs || '') };
 }
 
-function renderNav(name, me) {
-  clear(nav);
-  const hidden = name === 'login' || name === 'play' || (name === 'profiles' && !me?.profile);
-  nav.hidden = hidden;
-  document.body.classList.toggle('has-nav', !hidden);
+// ----- «Великий текст» (prefs.text_size) -----
+const K_TEXT = 'fx_text';
+export function applyTextSize(size) {
+  const large = size === 'large';
+  document.documentElement.classList.toggle('large', large);
+  storage.setItem(K_TEXT, large ? 'large' : 'normal');
+}
+applyTextSize(storage.getItem(K_TEXT));
+
+// ----- navigation -----
+const SECTIONS = [
+  ['home', '#/', 'home', 'Головна'],
+  ['catalog', '#/catalog', 'grid', 'Каталог'],
+  ['search', '#/search', 'search', 'Пошук'],
+  ['discover', '#/discover', 'compass', 'Відкрити'],
+  ['tv', '#/tv', 'tv', 'ТБ'],
+  ['list', '#/list', 'list', 'Мій список'],
+  ['history', '#/history', 'history', 'Історія'],
+];
+
+/** Sections this account sees: no ТБ for kids, «Відкрити» only when the server has it. */
+function sectionsFor(user, discoverOn) {
+  return SECTIONS.filter(([k]) => (k !== 'tv' || canSeeTv(user)) && (k !== 'discover' || discoverOn));
+}
+
+function renderChrome(name, me, args = [], discoverOn = false) {
+  const hidden = NO_CHROME.has(name) || (name === 'tv' && args.length > 0) || offline;
+  top.hidden = hidden;
+  tabs.hidden = hidden;
+  document.body.classList.toggle('has-tabs', !hidden);
   if (hidden) return;
-  const link = (href, ico, label, active, extra) => h('a', {
-    href, class: `nav-link${active ? ' active' : ''}`, 'aria-current': active ? 'page' : null,
-  }, extra || icon(ico), h('span', { class: 'nav-label', text: label }));
-  const p = me?.profile;
-  nav.append(
-    h('a', { href: '#/', class: 'brand', 'aria-label': 'FILMIX, на головну' }, h('span', { class: 'brand-mark', text: 'FILMIX' })),
-    h('div', { class: 'nav-links' },
-      link('#/', 'home', 'Головна', name === 'home'),
-      link('#/search', 'search', 'Пошук', name === 'search'),
-      me?.is_admin ? link('#/admin', 'gear', 'Керування', name === 'admin') : null,
-      link('#/profiles', 'user', p ? p.name : 'Профіль', name === 'profiles',
-        p ? h('span', { class: 'nav-avatar', 'aria-hidden': 'true', text: p.avatar || '🙂' }) : null),
-    ),
-  );
+  const cur = (k) => (k === name ? 'page' : null);
+  const user = me?.user;
+  const secs = sectionsFor(user, discoverOn);
+  const nav = secs.map(([k, href, , label]) => h('a', { href, 'aria-current': cur(k), text: label }));
+  if (user?.is_admin) nav.push(h('a', { href: '#/admin', 'aria-current': cur('admin'), text: 'Керування' }));
+  top.replaceChildren(
+    h('a', { class: 'wordmark', href: '#/', 'aria-label': 'FILMIX, головна', text: 'FILMIX' }),
+    h('nav', { class: 'top-nav', 'aria-label': 'Розділи' }, nav),
+    h('a', { class: 'icon-btn top-search', href: '#/search', 'aria-label': 'Пошук', 'aria-current': cur('search') }, icon('search')),
+    user ? h('a', { class: 'me', href: '#/me', 'aria-current': cur('me') },
+      avatarEl(user.avatar), h('span', { class: 'me-label', text: 'Мій акаунт' })) : null);
+  // Phone tabs: at most five. With «Відкрити», «Мій список» leaves the bar (it stays on Головна and in «Мій акаунт»).
+  let tabSecs = secs.filter(([k]) => k !== 'search');
+  if (tabSecs.length > 5) tabSecs = tabSecs.filter(([k]) => k !== 'list');
+  tabs.replaceChildren(...tabSecs.map(([k, href, ico, label]) =>
+    h('a', { href, 'aria-current': cur(k) }, icon(ico), h('span', { text: label }))));
 }
 
 export async function route() {
-  if (router.silent) return;
+  if (router.silent || offline) return;
   const seq = ++renderSeq;
   const r = parseHash();
-  if (offline) return;
+  finishStitches();
 
-  // Guards
-  if (!hasToken() && r.name !== 'login') { go('#/login', { replace: true }); return; }
+  if (!hasToken() && !PUBLIC.has(r.name)) { go('#/login', { replace: true }); return; }
   let me = null;
   if (hasToken()) {
     try { me = await getMe(); } catch (e) {
-      if (e instanceof ApiError && e.status === 401) return; // handler already redirected
-      if (e.status === 0) return; // offline screen shown
+      if (e instanceof ApiError && (e.status === 401 || e.status === 0)) return; // handlers took over
       me = peekMe();
     }
     if (seq !== renderSeq) return;
-    if (r.name === 'login') { go(me?.profile ? '#/' : '#/profiles', { replace: true }); return; }
-    if (!me?.profile && r.name !== 'profiles' && r.name !== 'admin') { go('#/profiles', { replace: true }); return; }
-    if (r.name === 'admin' && !me?.is_admin) { go('#/', { replace: true }); return; }
+    if (PUBLIC.has(r.name)) { go('#/', { replace: true }); return; }
+    // A temporary password from the admin: set a new one before anything else.
+    if (me?.user?.must_change_password && r.name !== 'password') { go('#/password', { replace: true }); return; }
+    if (r.name === 'password' && !me?.user?.must_change_password) { go('#/', { replace: true }); return; }
+    if (r.name === 'admin' && !me?.user?.is_admin) { go('#/', { replace: true }); return; }
+    if (r.name === 'tv' && !canSeeTv(me?.user)) { go('#/', { replace: true }); return; }
+    getPrefs().then((p) => { if (p?.text_size) applyTextSize(p.text_size); }).catch(() => {});
   }
+  const discoverOn = hasToken() && r.name !== 'password' ? !!(await getDiscoverHome()) : false;
+  if (seq !== renderSeq) return;
+  if (r.name === 'discover' && !discoverOn) { go('#/', { replace: true }); return; }
   const load = views[r.name] || views.home;
 
   if (cleanup) { try { cleanup(); } catch { /* ignore */ } cleanup = null; }
-  renderNav(r.name, me);
-  document.body.dataset.route = r.name;
+  const name = views[r.name] ? r.name : 'home';
+  renderChrome(name, me, r.args, discoverOn);
+  document.body.dataset.route = name;
+  const hadFocus = view.contains(document.activeElement);
   clear(view);
   window.scrollTo(0, 0);
   try {
@@ -109,6 +163,7 @@ export async function route() {
     const c = await mod.render(view, { ...r, me });
     if (seq !== renderSeq) { if (typeof c === 'function') c(); return; }
     cleanup = typeof c === 'function' ? c : null;
+    if (hadFocus && !view.contains(document.activeElement)) view.focus({ preventScroll: true });
   } catch (e) {
     if (seq !== renderSeq) return;
     if (e instanceof ApiError && (e.status === 401 || e.status === 0)) return;
@@ -119,8 +174,8 @@ export async function route() {
 
 export function errorBox(text, retry) {
   return h('div', { class: 'empty' },
-    h('p', { class: 'empty-title', text }),
-    retry ? h('button', { class: 'btn btn-primary', onclick: retry, text: 'Спробувати ще' }) : null);
+    h('h2', { text }),
+    retry ? h('button', { class: 'btn btn-main', type: 'button', onclick: retry, text: 'Спробувати ще' }) : null);
 }
 
 // ----- offline screen (SPEC 2) -----
@@ -129,15 +184,16 @@ function showOffline() {
   if (offline) return;
   offline = true;
   if (cleanup) { try { cleanup(); } catch { /* ignore */ } cleanup = null; }
-  nav.hidden = true;
-  document.body.classList.remove('has-nav');
+  top.hidden = true;
+  tabs.hidden = true;
+  document.body.classList.remove('has-tabs');
   document.body.dataset.route = 'offline';
-  const status = h('p', { class: 'offline-status', 'aria-live': 'polite', text: 'Спробуємо ще раз за 15 секунд.' });
-  const btn = h('button', { class: 'btn btn-primary btn-lg', text: 'Спробувати зараз' });
+  const status = h('p', { 'aria-live': 'polite', text: 'Спробуємо ще раз за 15 секунд.' });
+  const btn = h('button', { class: 'btn btn-main', type: 'button', text: 'Спробувати зараз' });
   clear(view).append(h('section', { class: 'offline' },
-    h('div', { class: 'offline-lamp', 'aria-hidden': 'true' }),
-    h('h1', { class: 'offline-title', text: 'Сервер FILMIX зараз недоступний' }),
-    h('p', { class: 'offline-text', text: 'Можливо, домашній комп’ютер вимкнений або перезавантажується. Ми перевіряємо самі, нічого робити не треба.' }),
+    h('span', { class: 'wordmark', text: 'FILMIX' }),
+    h('h1', { text: 'Сервер FILMIX зараз недоступний' }),
+    h('p', { text: 'Можливо, домашній комп’ютер вимкнений або перезавантажується. Ми перевіряємо самі, нічого робити не треба.' }),
     btn, status));
   let left = 15;
   const attempt = async () => {
@@ -166,7 +222,7 @@ function showOffline() {
   btn.focus();
 }
 
-function deviceName() {
+export function deviceName() {
   const ua = navigator.userAgent;
   if (window.FilmixApp) return 'Android (застосунок)';
   if (/Android/i.test(ua)) return 'Android';
@@ -174,18 +230,27 @@ function deviceName() {
   return 'Комп’ютер';
 }
 
-export async function login(password) {
-  const r = await api('/api/login', { method: 'POST', body: { password, device: deviceName() }, auth: false });
-  setToken(r.token);
-  resetStore();
-  const me = await getMe(true);
-  setMe(me);
-  return me;
+// ----- invite links: #join=<code> (v2) and #k=<code> (v1) -----
+const K_JOIN = 'fx_join';
+export function takeJoinCode() {
+  try { return sessionStorage.getItem(K_JOIN) || ''; } catch { return ''; }
+}
+export function dropJoinCode() {
+  try { sessionStorage.removeItem(K_JOIN); } catch { /* ignore */ }
+}
+/** Move an invite code out of the address bar (and history) into this tab's session. */
+function catchInvite() {
+  if (!/^#(join|k)=/.test(location.hash)) return false;
+  // Security L4: a signed-in user does not need the code, so it is not kept at all.
+  const code = inviteToKeep(location.hash, hasToken());
+  try { if (code) sessionStorage.setItem(K_JOIN, code); } catch { /* private mode */ }
+  history.replaceState(null, '', `${location.pathname}${location.search}${hasToken() ? '#/' : '#/join'}`);
+  return true;
 }
 
 async function boot() {
   setHandlers({
-    onUnauthorized: () => { resetStore(); if (!location.hash.startsWith('#/login')) go('#/login', { replace: true }); },
+    onUnauthorized: () => { resetStore(); if (!PUBLIC.has(parseHash().name)) go('#/login', { replace: true }); },
     onOffline: () => showOffline(),
   });
 
@@ -194,44 +259,15 @@ async function boot() {
     u.searchParams.delete('api');
     history.replaceState(null, '', u.pathname + u.search + u.hash);
   }
+  catchInvite();
 
-  const invite = takeInvite();
-
-  clear(view).append(h('div', { class: 'splash', 'aria-label': 'Завантаження' }, h('span', { class: 'brand-mark big', text: 'FILMIX' })));
-  nav.hidden = true;
+  clear(view).append(h('div', { class: 'splash', 'aria-label': 'Завантаження' }, h('span', { class: 'wordmark', text: 'FILMIX' })));
+  top.hidden = true;
+  tabs.hidden = true;
 
   const base = await discover();
   if (!base) { showOffline(); return; }
-
-  if (invite) await useInvite(invite);
-  window.addEventListener('hashchange', onHashChange);
-  route();
-}
-
-/** Read "#k=<password>" and remove it from the address bar (and history) at once. */
-function takeInvite() {
-  const m = /^#k=(.+)$/.exec(location.hash);
-  if (!m) return null;
-  history.replaceState(null, '', `${location.pathname}${location.search}#/`);
-  try { return decodeURIComponent(m[1]); } catch { return m[1]; }
-}
-
-async function useInvite(password) {
-  try {
-    await login(password);
-    toast('Ласкаво просимо до FILMIX!');
-    history.replaceState(null, '', `${location.pathname}${location.search}#/profiles`);
-  } catch (e) {
-    if (e.status === 0) return;
-    toast(e.code === 'too_many_attempts' ? 'Забагато спроб. Зачекайте трохи.' : 'Посилання застаріло. Введіть пароль.');
-    history.replaceState(null, '', `${location.pathname}${location.search}#/login`);
-  }
-}
-
-// An invite link opened while the app is already running arrives as a plain hash change.
-async function onHashChange() {
-  const invite = takeInvite();
-  if (invite) await useInvite(invite);
+  window.addEventListener('hashchange', () => { catchInvite(); route(); });
   route();
 }
 

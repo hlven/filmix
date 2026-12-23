@@ -2,9 +2,14 @@
 import { h, icon, clear, put } from '../dom.js';
 import { api, mediaToken, mediaUrl } from '../api.js';
 import { getPrefs, savePrefs, invalidateProgress } from '../store.js';
-import { formatTime, canResume, episodeLabel } from '../util.js';
+import { formatTime, canResume } from '../util.js';
 import { chooseDefaultTracks, cueLineHeightPx, cueTextLines, defaultSubWhenReady, hlsPreferences, liftLine, placeCues } from '../tracks.js';
 import { go, setHashSilently, canGoBack } from '../main.js';
+import { isShownSubLang, shownSubs, resumeBannerTime, episodeText, missingTitleText } from '../logic.js';
+
+// «Сезон 1, серія 2», or «Серія 2» for a one-season series (set per title in load()).
+let singleSeason = false;
+const episodeLabel = (ep) => episodeText(ep.season, ep.episode, singleSeason);
 
 const HIDE_AFTER_MS = 3000;
 const SAVE_EVERY_MS = 10000;
@@ -26,8 +31,9 @@ function callBridge(fn, arg) {
   try { if (b && typeof b[fn] === 'function') b[fn](arg); } catch { /* ignore */ }
 }
 
-export async function render(root, { args, query }) {
+export async function render(root, { args, query, me }) {
   const p = new Player(root, args[0], args[1] || null, query.get('from') === '0');
+  p.kids = Boolean(me?.user?.kids);
   await p.init();
   return () => p.destroy();
 }
@@ -64,10 +70,14 @@ class Player {
     this.rewBtn = h('button', { class: 'pl-btn pl-skip', 'aria-label': 'Назад на 10 секунд' }, icon('rew'), h('span', { class: 'pl-skip-n', text: '−10 с' }));
     this.fwdBtn = h('button', { class: 'pl-btn pl-skip', 'aria-label': 'Вперед на 10 секунд' }, icon('fwd'), h('span', { class: 'pl-skip-n', text: '+10 с' }));
     this.backBtn = h('button', { class: 'pl-btn pl-back', 'aria-label': 'Назад' }, icon('back'));
-    this.audioBtn = h('button', { class: 'pl-btn pl-small', 'aria-label': 'Озвучення', 'aria-haspopup': 'true', hidden: true }, icon('voice'), h('span', { class: 'pl-btn-label', text: 'Озвучення' }));
-    this.subBtn = h('button', { class: 'pl-btn pl-small', 'aria-label': 'Субтитри', 'aria-haspopup': 'true', hidden: true }, icon('subs'), h('span', { class: 'pl-btn-label', text: 'Субтитри' }));
-    this.muteBtn = h('button', { class: 'pl-btn pl-small pl-mute', 'aria-label': 'Вимкнути звук', 'aria-pressed': 'false' }, icon('audio'));
-    this.fsBtn = h('button', { class: 'pl-btn pl-small', 'aria-label': 'На весь екран' }, icon('fs'));
+    // Usability review: every control has a visible word; «Озвучення» gets the speaker icon.
+    const lab = (text) => h('span', { class: 'pl-btn-label', text });
+    this.audioBtn = h('button', { class: 'pl-btn pl-small', 'aria-haspopup': 'true', hidden: true }, icon('audio'), lab('Озвучення'));
+    this.subBtn = h('button', { class: 'pl-btn pl-small', 'aria-haspopup': 'true', hidden: true }, icon('subs'), lab('Субтитри'));
+    this.muteLab = lab('Без звуку');
+    this.muteBtn = h('button', { class: 'pl-btn pl-small pl-mute', 'aria-pressed': 'false' }, h('span', { class: 'pl-ico' }, icon('mute')), this.muteLab);
+    this.fsLab = lab('Весь екран');
+    this.fsBtn = h('button', { class: 'pl-btn pl-small' }, h('span', { class: 'pl-ico' }, icon('fs')), this.fsLab);
     this.timeEl = h('span', { class: 'pl-time', 'aria-hidden': 'true', text: '0:00 / 0:00' });
 
     this.bufEl = h('span', { class: 'pl-seek-buf' });
@@ -131,7 +141,7 @@ class Player {
     } catch (e) {
       if (this.destroyed) return;
       if (e.status === 401 || e.status === 0) return;
-      this.fail(e.status === 404 ? 'Цього відео вже немає в бібліотеці.' : 'Не вдалося відкрити відео.');
+      this.fail(e.status === 404 ? missingTitleText(this.kids, 'video') : 'Не вдалося відкрити відео.');
     }
   }
 
@@ -163,6 +173,8 @@ class Player {
   async load(epId, fromStart, atTime = null) {
     const item = this.item;
     const eps = item.episodes || [];
+    singleSeason = new Set(eps.map((e) => e.season)).size <= 1;
+    this.pendingResume = 0;
     let ep = null;
     if (item.type === 'series') {
       ep = eps.find((e) => e.id === epId) || eps[0] || null;
@@ -219,7 +231,7 @@ class Player {
         fragLoadingMaxRetry: 6,
         renderTextTracksNatively: true,
         // hls.js chooses these itself while it builds its track lists (see tracks.js).
-        ...hlsPreferences(this.media?.audio || [], this.media?.subtitles || [], this.prefs),
+        ...hlsPreferences(this.media?.audio || [], shownSubs(this.media?.subtitles), this.prefs),
       });
       hls.on(Hls.Events.MANIFEST_PARSED, () => { this.applyDefaultTracks(); this.tryPlay(); });
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => { this.applyDefaultTracks(); this.refreshTrackButtons(); });
@@ -260,7 +272,7 @@ class Player {
     const v = this.video;
     this.on(v, 'play', () => this.onPlayState());
     this.on(v, 'pause', () => { this.onPlayState(); this.saveProgress('pause'); });
-    this.on(v, 'playing', () => { this.spin(false); this.onPlayState(); });
+    this.on(v, 'playing', () => { this.spin(false); this.onPlayState(); this.maybeShowResume(); });
     this.on(v, 'waiting', () => this.spin(true));
     this.on(v, 'seeking', () => this.spin(true));
     this.on(v, 'canplay', () => this.spin(false));
@@ -444,10 +456,10 @@ class Player {
     this.nextBtn.hidden = true;
     if (this.nextEp) { this.startCountdown(); return; }
     this.showOverlay(h('div', { class: 'pl-end' },
-      h('p', { class: 'pl-end-title', text: 'Кінець. Дякуємо, що дивилися разом!' }),
+      h('p', { class: 'pl-end-title', text: this.ep ? 'Це була остання серія.' : 'Фільм закінчився.' }),
       h('div', { class: 'pl-end-actions' },
         h('button', { class: 'btn btn-ghost btn-lg', onclick: () => { this.hideOverlay(); this.seekTo(0); this.tryPlay(); }, text: 'Дивитися ще раз' }),
-        h('button', { class: 'btn btn-primary btn-lg', onclick: () => this.back(), text: 'До бібліотеки' }))));
+        h('button', { class: 'btn btn-primary btn-lg', onclick: () => this.back(), text: 'Назад' }))));
   }
 
   startCountdown() {
@@ -456,8 +468,7 @@ class Player {
     const nextLabel = `${episodeLabel(this.nextEp)}${this.nextEp.title ? `. ${this.nextEp.title}` : ''}`;
     const go2 = h('button', { class: 'btn btn-primary btn-lg', onclick: () => this.playNext() }, icon('play'), h('span', { text: 'Дивитися зараз' }));
     this.showOverlay(h('div', { class: 'pl-end' },
-      h('p', { class: 'pl-end-kicker', text: 'Наступна серія' }),
-      h('p', { class: 'pl-end-title', text: nextLabel }),
+      h('p', { class: 'pl-end-title', text: `Далі: ${nextLabel}` }),
       h('p', { class: 'pl-count', 'aria-live': 'polite' }, 'Почнеться за ', n, ' с'),
       h('div', { class: 'pl-end-actions' },
         h('button', { class: 'btn btn-ghost btn-lg', onclick: () => { clearInterval(this.countT); this.hideOverlay(); this.showControls(true); }, text: 'Скасувати' }),
@@ -539,11 +550,12 @@ class Player {
   nativeSubs() {
     const tt = this.video.textTracks;
     if (!tt) return [];
-    return Array.from(tt).filter((t) => t.kind === 'subtitles' || t.kind === 'captions');
+    return Array.from(tt).filter((t) => (t.kind === 'subtitles' || t.kind === 'captions') && isShownSubLang(t.language));
   }
 
   subTracks() {
-    if (this.hls) return (this.hls.subtitleTracks || []).map((t, i) => ({ i, lang: t.lang, name: t.name, forced: !!t.forced }));
+    // only uk and en subtitle tracks are offered (SPEC-v2 4); `i` stays the engine's own index
+    if (this.hls) return (this.hls.subtitleTracks || []).map((t, i) => ({ i, lang: t.lang, name: t.name, forced: !!t.forced })).filter((t) => isShownSubLang(t.lang));
     return this.nativeSubs().map((t, i) => ({ i, lang: t.language, name: t.label }));
   }
 
@@ -574,11 +586,12 @@ class Player {
       // tracks before audio tracks), using the title's metadata audio list meanwhile.
       const d = defaultSubWhenReady(audio, this.currentAudio(), this.media?.audio || [], subs, this.prefs);
       if (d.ready) {
-        this.setSub(d.sub);
+        const want = d.sub >= 0 ? subs[d.sub].i : -1; // index into the filtered list -> engine index
+        this.setSub(want);
         this.tracksApplied.sub = true;
         // hls.js resets a selection made inside its own track events right after them:
         // assert it once more when the current event has finished.
-        if (this.hls) setTimeout(() => { if (this.hls && this.hls.subtitleTrack !== d.sub) this.setSub(d.sub); }, 0);
+        if (this.hls) setTimeout(() => { if (this.hls && this.hls.subtitleTrack !== want) this.setSub(want); }, 0);
       }
     }
   }
@@ -638,8 +651,9 @@ class Player {
       savePrefs({ audio_lang: o.lang || 'und' }).then((p) => { this.prefs = p; });
       // Same rule as the default choice: non-Ukrainian audio brings Ukrainian subtitles when they are off.
       if (this.currentSub() < 0) {
-        const c = chooseDefaultTracks([{ lang: o.lang }], this.subTracks(), { sub_lang: 'off' });
-        if (c.sub >= 0) this.setSub(c.sub);
+        const subs = this.subTracks();
+        const c = chooseDefaultTracks([{ lang: o.lang }], subs, { sub_lang: 'off' });
+        if (c.sub >= 0) this.setSub(subs[c.sub].i);
       }
     } else {
       this.setSub(o.i);
@@ -763,18 +777,30 @@ class Player {
 
   drawMute() {
     const m = this.video.muted || this.video.volume === 0;
-    this.muteBtn.replaceChildren(icon(m ? 'mute' : 'audio'));
+    this.muteBtn.querySelector('.pl-ico').replaceChildren(icon('mute'));
     this.muteBtn.setAttribute('aria-pressed', String(m));
-    this.muteBtn.setAttribute('aria-label', m ? 'Увімкнути звук' : 'Вимкнути звук');
+    this.muteLab.textContent = m ? 'Звук вимкнено' : 'Без звуку';
   }
 
+  /** Remember the resume point; the banner appears once playback really stands there. */
   showResumeNotice(t) {
+    this.pendingResume = t;
+  }
+
+  /** Usability review: the banner shows the real position, sits at the top (never over the
+   * subtitles) and goes after 4 s. */
+  maybeShowResume() {
+    const want = this.pendingResume;
+    if (!want) return;
+    this.pendingResume = 0;
+    const at = resumeBannerTime(want, this.video.currentTime);
+    if (at === null) return;
     clear(this.notice).append(
-      h('span', { text: `Продовжуємо з ${formatTime(t)}` }),
+      h('span', { text: `Продовжуємо з ${formatTime(at)}` }),
       h('button', { class: 'btn btn-ghost btn-sm', onclick: () => { this.seekTo(0); this.notice.classList.remove('on'); this.tryPlay(); }, text: 'З початку' }));
     this.notice.classList.add('on');
     this.cancel(this.noticeT);
-    this.noticeT = this.later(() => this.notice.classList.remove('on'), 9000);
+    this.noticeT = this.later(() => this.notice.classList.remove('on'), 4000);
   }
 
   // ---------- fullscreen ----------
@@ -825,8 +851,8 @@ class Player {
 
   drawFs() {
     const on = this.isFs();
-    this.fsBtn.replaceChildren(icon(on ? 'fsExit' : 'fs'));
-    this.fsBtn.setAttribute('aria-label', on ? 'Вийти з повного екрана' : 'На весь екран');
+    this.fsBtn.querySelector('.pl-ico').replaceChildren(icon(on ? 'fsExit' : 'fs'));
+    this.fsLab.textContent = on ? 'Згорнути' : 'Весь екран';
     this.el.classList.toggle('fs', on);
   }
 
