@@ -3,7 +3,7 @@ import { h, icon, clear, put } from '../dom.js';
 import { api, mediaToken, mediaUrl } from '../api.js';
 import { getPrefs, savePrefs, invalidateProgress } from '../store.js';
 import { formatTime, canResume, episodeLabel } from '../util.js';
-import { chooseDefaultTracks, cueLineHeightPx, cueTextLines, defaultSubWhenReady, liftLine, placeCues } from '../tracks.js';
+import { chooseDefaultTracks, cueLineHeightPx, cueTextLines, defaultSubWhenReady, hlsPreferences, liftLine, placeCues } from '../tracks.js';
 import { go, setHashSilently, canGoBack } from '../main.js';
 
 const HIDE_AFTER_MS = 3000;
@@ -218,6 +218,8 @@ class Player {
         levelLoadingMaxRetry: 4,
         fragLoadingMaxRetry: 6,
         renderTextTracksNatively: true,
+        // hls.js chooses these itself while it builds its track lists (see tracks.js).
+        ...hlsPreferences(this.media?.audio || [], this.media?.subtitles || [], this.prefs),
       });
       hls.on(Hls.Events.MANIFEST_PARSED, () => { this.applyDefaultTracks(); this.tryPlay(); });
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => { this.applyDefaultTracks(); this.refreshTrackButtons(); });
@@ -574,6 +576,9 @@ class Player {
       if (d.ready) {
         this.setSub(d.sub);
         this.tracksApplied.sub = true;
+        // hls.js resets a selection made inside its own track events right after them:
+        // assert it once more when the current event has finished.
+        if (this.hls) setTimeout(() => { if (this.hls && this.hls.subtitleTrack !== d.sub) this.setSub(d.sub); }, 0);
       }
     }
   }

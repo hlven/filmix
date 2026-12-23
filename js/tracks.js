@@ -50,6 +50,21 @@ export function defaultSubWhenReady(hlsAudio = [], currentIdx = -1, metaAudio = 
   return { ready: true, sub: chooseDefaultTracks([chosen], subs, prefs).sub };
 }
 
+/**
+ * hls.js start preferences, computed from the title's metadata before hls.js is created.
+ * hls.js picks matching tracks itself while it builds its track lists; a subtitle track set
+ * from inside its SUBTITLE_TRACKS_UPDATED event is switched back to -1 right after the event
+ * (traced in production with hls.js 1.7.5), so preferences are the reliable way.
+ * @returns {{audioPreference?:{lang:string}, subtitlePreference?:{lang:string}}}
+ */
+export function hlsPreferences(metaAudio = [], metaSubs = [], prefs = {}) {
+  const c = chooseDefaultTracks(metaAudio, metaSubs, prefs);
+  const out = {};
+  if (c.audio >= 0 && metaAudio[c.audio]?.lang) out.audioPreference = { lang: metaAudio[c.audio].lang };
+  if (c.sub >= 0 && metaSubs[c.sub]?.lang) out.subtitlePreference = { lang: metaSubs[c.sub].lang };
+  return out;
+}
+
 // ---------- lifting subtitles above the control bar ----------
 // Chrome ignores a line change on a cue that is already shown, and a cue whose line is set
 // while it is inactive is drawn at that line when it becomes active. So the player sets the
