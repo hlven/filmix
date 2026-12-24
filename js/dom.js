@@ -1,4 +1,5 @@
 // Tiny DOM helpers. No innerHTML with data: everything goes through text nodes.
+import { closeAnimated } from './motion.js';
 
 export function h(tag, attrs = null, ...children) {
   const el = document.createElement(tag);
@@ -7,7 +8,7 @@ export function h(tag, attrs = null, ...children) {
       if (v === null || v === undefined || v === false) continue;
       if (k === 'class') el.className = v;
       else if (k === 'text') el.textContent = v;
-      else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+      else if (k === 'style' && typeof v === 'object') setStyle(el.style, v);
       else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
       else if (k === 'dataset') Object.assign(el.dataset, v);
       else if (k === 'value' && (tag === 'input' || tag === 'textarea' || tag === 'select')) el.value = v;
@@ -17,6 +18,14 @@ export function h(tag, attrs = null, ...children) {
   }
   append(el, children);
   return el;
+}
+
+/** Style object onto a CSSStyleDeclaration. Custom properties ('--r') exist only through setProperty. */
+export function setStyle(style, props) {
+  for (const [p, x] of Object.entries(props)) {
+    if (p.startsWith('--')) style.setProperty(p, String(x));
+    else style[p] = x;
+  }
 }
 
 function append(el, children) {
@@ -88,6 +97,7 @@ const PATHS = {
   bell: ['M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z', 'M10 20.5a2 2 0 0 0 4 0'],
   external: ['M14 4.5h5.5V10', 'M19.5 4.5 11 13', 'M17 13.5v6H4.5V7h6'],
   refresh: ['M19.5 12A7.5 7.5 0 1 1 17 6.5', 'M19.5 4v4h-4'],
+  more: ['!M5 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM12 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM19 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z'],
 };
 
 export function icon(name, cls = 'ico') {
@@ -102,30 +112,42 @@ export function icon(name, cls = 'ico') {
 }
 
 let toastTimer;
-export function toast(msg, ms = 2600) {
+/**
+ * A short message at the bottom. `opts` is the time in ms, or {ms, action: {label, run}} for a
+ * toast with one button («Повернути»); the button runs once and hides the toast.
+ */
+export function toast(msg, opts = 3000) {
+  const { ms = opts.action ? 5000 : 3000, action = null } = typeof opts === 'number' ? { ms: opts } : opts;
   let el = document.getElementById('toast');
   if (!el) {
     el = h('div', { id: 'toast', class: 'toast', role: 'status', 'aria-live': 'polite' });
     document.body.append(el);
   }
-  el.textContent = msg;
+  const hide = () => el.classList.remove('show');
+  el.replaceChildren(h('span', { text: msg }));
+  if (action) {
+    el.append(h('button', { class: 'toast-act', type: 'button', text: action.label, onclick: () => { hide(); clearTimeout(toastTimer); action.run(); } }));
+  }
+  el.classList.toggle('has-act', !!action);
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+  toastTimer = setTimeout(hide, ms);
 }
 
 /** Modal confirm built on <dialog> when available, else window.confirm. */
-export function confirmDialog({ title, text, ok = 'Так', cancel = 'Скасувати', danger = false }) {
+export function confirmDialog({ title, text, ok = 'Так', cancel = 'Скасувати', danger = false, extra = null }) {
   return new Promise((resolve) => {
     if (typeof HTMLDialogElement !== 'function') { resolve(window.confirm(`${title}\n\n${text || ''}`)); return; }
     const back = document.activeElement;
     // Plain buttons instead of <form method="dialog">: CSP form-action 'none' stays out of the way.
-    const okBtn = h('button', { type: 'button', class: danger ? 'btn btn-danger' : 'btn btn-main', text: ok, onclick: () => d.close('ok') });
-    const cancelBtn = h('button', { type: 'button', class: 'btn btn-plain', text: cancel, onclick: () => d.close('cancel') });
+    const okBtn = h('button', { type: 'button', class: danger ? 'btn btn-danger' : 'btn btn-main', text: ok, onclick: () => closeAnimated(d, 'ok') });
+    const cancelBtn = h('button', { type: 'button', class: 'btn btn-plain', text: cancel, onclick: () => closeAnimated(d, 'cancel') });
     const d = h('dialog', { class: 'dialog', 'aria-labelledby': 'dlg-title' },
       h('h2', { id: 'dlg-title', text: title }),
       text ? h('p', { text }) : null,
+      extra,
       h('div', { class: 'dialog-actions' }, cancelBtn, okBtn));
+    d.addEventListener('cancel', (ev) => { ev.preventDefault(); closeAnimated(d, 'cancel'); });
     d.addEventListener('close', () => { resolve(d.returnValue === 'ok'); d.remove(); back?.focus?.({ preventScroll: true }); });
     document.body.append(d);
     d.showModal();
@@ -137,7 +159,7 @@ export function confirmDialog({ title, text, ok = 'Так', cancel = 'Скасу
 export function infoDialog({ title, text, big, ok = 'Готово', copy = false }) {
   return new Promise((resolve) => {
     const back = document.activeElement;
-    const okBtn = h('button', { type: 'button', class: 'btn btn-main', text: ok, onclick: () => d.close('ok') });
+    const okBtn = h('button', { type: 'button', class: 'btn btn-main', text: ok, onclick: () => closeAnimated(d, 'ok') });
     const bigEl = big ? h('p', { class: 'temp-pass', text: big }) : null;
     const status = h('p', { class: 'copy-status', role: 'status', 'aria-live': 'polite' });
     const copyBtn = copy && big ? h('button', { type: 'button', class: 'btn btn-plain' }, icon('copy'), 'Копіювати пароль') : null;
@@ -159,10 +181,23 @@ export function infoDialog({ title, text, big, ok = 'Готово', copy = false
   });
 }
 
+/**
+ * Posters and backdrops fade in once loaded, over the shimmering skeleton of their frame
+ * (CSS: img.fx-img / .ld). An image already in the memory cache shows at once.
+ */
+export function fadeIn(el) {
+  if (el.complete && el.naturalWidth) return el;
+  el.classList.add('fx-img');
+  const done = () => el.classList.add('ld');
+  el.addEventListener('load', done, { once: true });
+  el.addEventListener('error', done, { once: true });
+  return el;
+}
+
 /** <img> that falls back to a node when it fails. */
 export function img(src, alt, cls, fallback, eager = false) {
   if (!src) return fallback ? fallback() : null;
-  const el = h('img', { class: cls, alt: alt || '', loading: eager ? 'eager' : 'lazy', decoding: 'async', src });
+  const el = fadeIn(h('img', { class: cls, alt: alt || '', loading: eager ? 'eager' : 'lazy', decoding: 'async', src }));
   el.addEventListener('error', () => {
     if (fallback) el.replaceWith(fallback());
     else el.remove();

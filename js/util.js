@@ -56,12 +56,19 @@ export function normalize(s) {
     .trim();
 }
 
-/** True when every query word is a prefix of / substring in title, original title or year. */
+/** «мультик», «мультфільми», «мультсеріал»… mean the Анімація genre. */
+const CARTOON = /^мульт/;
+
+/**
+ * True when every query word is in the title, original title, year, genres, cast or directors.
+ * A word like «мультик» matches the Анімація genre.
+ */
 export function matchesQuery(item, query) {
   const q = normalize(query);
   if (!q) return false;
-  const hay = normalize(`${item.title ?? ''} ${item.original_title ?? ''} ${item.year ?? ''}`);
-  return q.split(' ').every((w) => hay.includes(w));
+  const list = (v) => (Array.isArray(v) ? v.join(' ') : '');
+  const hay = normalize(`${item.title ?? ''} ${item.original_title ?? ''} ${item.year ?? ''} ${list(item.genres)} ${list(item.cast)} ${list(item.directors)}`);
+  return q.split(' ').every((w) => hay.includes(CARTOON.test(w) ? 'анімац' : w) || (CARTOON.test(w) && hay.includes(w)));
 }
 
 /** Filter + rank: title-prefix matches first, then the rest in catalog order. */

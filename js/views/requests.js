@@ -14,9 +14,14 @@ export function requestCard(r, { showUser = false, extra = null, linkAdded = tru
     h('h3', null, `${r.title}${r.year ? ` (${r.year})` : ''}`, !showUser && r.reply_unread ? h('span', { class: 'unread', text: 'Нова відповідь' }) : null),
     r.note ? h('p', { class: 'note', text: r.note }) : null,
     h('p', { class: `st ${st}` }, st === 'added' ? icon('check') : null,
-      `${STATUS[st]}. ${showUser && r.user?.name ? `${r.user.name}, ` : ''}${dayLabel(r.created_at)}`),
+      st === 'new' && !showUser
+        ? `Надіслано ${dayLabel(r.created_at).toLowerCase()} · чекаємо відповіді`
+        : `${STATUS[st]} · ${showUser && r.user?.name ? `${r.user.name}, ` : ''}${dayLabel(r.created_at).toLowerCase()}`),
     r.reply ? h('p', { class: 'reply', text: r.reply }) : null,
-    st === 'added' && linkAdded ? h('a', { class: 'link', href: `#/search?q=${encodeURIComponent(r.title)}`, text: 'Знайти в каталозі' }) : null,
+    // «Додано» with a title: straight to it (it is in Мій список already); without one, search for it
+    st === 'added' && linkAdded ? (r.item_id
+      ? h('a', { class: 'btn btn-main btn-sm', href: `#/title/${encodeURIComponent(r.item_id)}` }, icon('play'), 'Дивитися')
+      : h('a', { class: 'link', href: `#/search?q=${encodeURIComponent(r.title)}`, text: 'Знайти у FILMIX' })) : null,
     showUser && tmdb ? h('a', { class: 'link', href: tmdb, text: 'Що це за фільм' }) : null,
     extra);
 }

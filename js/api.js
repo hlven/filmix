@@ -1,9 +1,11 @@
 // Backend client: base URL, session token, media token, JSON calls.
 import { resolveBackend } from './discovery.js';
 import { withParam } from './util.js';
+import { offlineDecision } from './rules.js';
 
 const K_TOKEN = 'fx_token';
 const K_MT = 'fx_mt';
+const K_DEVICE = 'fx_device'; // SPEC-v2.3 1: long-lived device token of this browser / install
 const MT_MIN_LEFT_MS = 60 * 60 * 1000;
 
 const ls = {
@@ -31,11 +33,21 @@ const state = {
   mtPromise: null,
   onUnauthorized: () => {},
   onOffline: () => {},
+  onNetworkToast: () => {},
 };
 
-export function setHandlers({ onUnauthorized, onOffline }) {
+export function setHandlers({ onUnauthorized, onOffline, onNetworkToast }) {
   if (onUnauthorized) state.onUnauthorized = onUnauthorized;
   if (onOffline) state.onOffline = onOffline;
+  if (onNetworkToast) state.onNetworkToast = onNetworkToast;
+}
+
+/** One 4 s /api/health check of the current server. */
+async function healthy() {
+  if (!state.base) return false;
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const t = setTimeout(() => ctl?.abort(), 4000);
+  try { const r = await fetch(`${state.base}/api/health`, { cache: 'no-store', signal: ctl?.signal }); return r.ok; } catch { return false; } finally { clearTimeout(t); }
 }
 
 export const getBase = () => state.base;
@@ -54,6 +66,11 @@ export function clearToken() {
   state.mt = null;
 }
 
+export const getDevice = () => ls.get(K_DEVICE);
+export const hasDevice = () => !!ls.get(K_DEVICE);
+export function setDevice(t) { if (t) ls.set(K_DEVICE, t); }
+export function clearDevice() { ls.del(K_DEVICE); }
+
 export async function discover() {
   state.base = await resolveBackend({
     fetch: (u, i) => fetch(u, i),
@@ -67,12 +84,14 @@ export async function discover() {
  * JSON request. 401 -> token cleared and onUnauthorized(); network failure -> ApiError(0,'network')
  * and onOffline() (unless opts.quiet).
  */
-export async function api(path, { method = 'GET', body, keepalive = false, quiet = false, auth = true } = {}) {
+export async function api(path, { method = 'GET', body, keepalive = false, quiet = false, auth = true, device = false } = {}) {
   if (!state.base) throw new ApiError(0, 'network');
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const tok = getToken();
   if (auth && tok) headers.Authorization = `Bearer ${tok}`;
+  const dev = device ? getDevice() : null;
+  if (dev) headers['X-Filmix-Device'] = dev;
   let r;
   try {
     r = await fetch(state.base + path, {
@@ -83,13 +102,22 @@ export async function api(path, { method = 'GET', body, keepalive = false, quiet
       cache: 'no-store',
     });
   } catch (e) {
-    if (!quiet) state.onOffline();
+    // v2.4 (audit fix 6): a failed tap is a toast and the control rolls back; a failed page load
+    // is the offline screen only when the server's health check fails too.
+    if (!quiet) {
+      const during = method === 'GET' ? 'load' : 'action';
+      const healthOk = during === 'load' ? await healthy() : true;
+      const what = offlineDecision({ during, healthOk });
+      if (what === 'offline') state.onOffline();
+      else if (what === 'toast') state.onNetworkToast();
+    }
     throw new ApiError(0, 'network');
   }
   let data = null;
   const text = await r.text().catch(() => '');
   if (text) { try { data = JSON.parse(text); } catch { data = null; } }
-  if (r.status === 401 && auth && path !== '/api/login') {
+  // A wrong PIN or password is not a dead session: only other 401s sign this device's user out.
+  if (r.status === 401 && auth && path !== '/api/login' && data?.error !== 'bad_pin' && data?.error !== 'bad_password') {
     clearToken();
     if (!quiet) state.onUnauthorized();
     throw new ApiError(401, 'unauthorized', data);

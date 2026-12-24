@@ -131,7 +131,7 @@ export function clockTime(date) {
 /** "Залишилось 9 хв", "Залишилось 1 год 12 хв", "Залишилось менше хвилини". */
 export function leftText(sec) {
   if (!Number.isFinite(sec) || sec < 60) return 'Залишилось менше хвилини';
-  return `Залишилось ${formatRuntime(sec / 60)}`;
+  return `Залишилось ${formatRuntime(Math.floor(sec / 60))}`; // rounded down: 14:47 is «14 хв»
 }
 
 // ---------- facts ----------
@@ -287,10 +287,10 @@ export function shownSubs(list) {
 
 // ---------- v2.2: words, ratings, credits ----------
 
-/** A «next episode» card: «Нова серія, 22 хв» (a length, never a bare clock time). */
+/** A «next episode» card: «Наступна серія · 22 хв» (a length, never a bare clock time). */
 export function nextEpisodeText(durationS) {
   const d = Number(durationS);
-  return d >= 30 ? `Нова серія, ${formatRuntime(d / 60)}` : 'Нова серія';
+  return d >= 30 ? `Наступна серія · ${formatRuntime(d / 60)}` : 'Наступна серія';
 }
 
 const LICENCE_TAIL = /\s*Blender Foundation, CC BY\.?\s*$/;
@@ -380,5 +380,61 @@ export function resumeBannerTime(wanted, current) {
 export function missingTitleText(kids, what = 'film') {
   if (kids) return 'Цей фільм недоступний у дитячому акаунті.';
   return what === 'video' ? 'Цього відео вже немає в бібліотеці.' : 'Цього фільму вже немає в бібліотеці.';
+}
+
+// ---------- v2.4: the «Кінозал» look ----------
+
+const ACCOUNT_ROUTES = new Set(['me', 'requests', 'discover', 'admin']);
+/**
+ * Which top-level place a route lights up in the header and the tab bar: «Фільми» / «Серіали» are
+ * the catalog with a type, «Переглянуте» is a tab of «Мій список», the account pages sit behind
+ * the avatar. `query` is the route's URLSearchParams (or null).
+ * @returns {'home'|'movies'|'series'|'catalog'|'search'|'list'|'tv'|'account'|'title'|string}
+ */
+export function placeOf(route, query = null) {
+  if (route === 'catalog') {
+    const t = query?.get?.('type') || '';
+    return t === 'movie' ? 'movies' : t === 'series' ? 'series' : 'catalog';
+  }
+  if (route === 'history' || route === 'list') return 'list';
+  if (ACCOUNT_ROUTES.has(route)) return 'account';
+  return route || 'home';
+}
+
+/** «ще 15 хв», «ще 1 год 12 хв», «менше хвилини» under a continue card. */
+export function leftShort(sec) {
+  if (!Number.isFinite(sec) || sec < 60) return 'менше хвилини';
+  return `ще ${formatRuntime(Math.floor(sec / 60))}`;
+}
+
+/** «Фільм», «Мультфільм», «Серіал», «Мультсеріал». */
+export function kindLabel(item) {
+  const animated = (item?.genres || []).some((g) => ANIM.has(String(g).toLowerCase()));
+  if (item?.type === 'series') return animated ? 'Мультсеріал' : 'Серіал';
+  return animated ? 'Мультфільм' : 'Фільм';
+}
+
+/**
+ * The meta line of the hero and the title page: «★ 7,4 · 2010 · 15 хв · 12+ · Мультфільм».
+ * Only the parts that exist; a missing rating is left out, never shown as «--».
+ * @returns {{kind:'rating'|'year'|'length'|'age'|'type', text:string}[]}
+ */
+export function metaParts(item) {
+  if (!item) return [];
+  const out = [];
+  const r = ratingText(item.rating);
+  if (r) out.push({ kind: 'rating', text: r });
+  if (Number(item.year) > 0) out.push({ kind: 'year', text: String(item.year) });
+  if (item.type === 'series') {
+    const n = item.episodes_count ?? item.episodes?.length ?? 0;
+    if (n) out.push({ kind: 'length', text: `${n}\u00a0${plural(n, ['серія', 'серії', 'серій'])}` });
+  } else {
+    const min = item.runtime_min || (item.media?.duration_s ? item.media.duration_s / 60 : 0);
+    if (min) out.push({ kind: 'length', text: formatRuntime(Math.max(1, Math.round(min))).replace(/ /g, '\u00a0') });
+  }
+  const age = ageBadge(item.age_rating);
+  if (age) out.push({ kind: 'age', text: age });
+  out.push({ kind: 'type', text: kindLabel(item) });
+  return out;
 }
 

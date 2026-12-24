@@ -13,9 +13,7 @@ export async function render(root, { args }) {
   document.title = 'ТБ – FILMIX';
   const list = usable();
   root.append(h('div', { class: 'page' }, h('h1', { text: 'ТБ' }),
-    h('p', { class: 'lead', text: 'Українські канали, які самі безкоштовно транслюють ефір на YouTube.' }),
-    h('p', { class: 'tv-how' }, 'Канали «Дивитися наживо» грають тут, у FILMIX. Канали зі значком ', icon('external', 'ico inline-ico'),
-      ' відкриваються в YouTube, бо показують кілька ефірів одразу.')));
+    h('p', { class: 'lead', text: 'Українські канали наживо, безкоштовно.' })));
   if (!list.length) {
     root.append(emptyState('Каналів поки немає', 'Список каналів ще готується. Загляньте трохи згодом.'));
     return undefined;
@@ -32,12 +30,12 @@ export async function render(root, { args }) {
         class: 'tv-tile ext', href: url, target: '_blank', rel: 'noopener noreferrer',
         'aria-label': `${c.name}: дивитися на YouTube, відкриється окремо`,
         onclick: (ev) => { ev.preventDefault(); openOutside(url); },
-      }, mark, h('b', { text: c.name }), h('small', null, 'Дивитися на YouTube', icon('external', 'ico ext-ico'))));
+      }, mark, h('b', { text: c.name }), h('span', { class: 'tv-badge yt' }, 'YouTube', icon('external', 'ico'))));
     }
     return h('li', null,
-      h('a', { class: `tv-tile${mode === 'off' ? ' off' : ''}`, href: `#/tv/${encodeURIComponent(c.id)}` },
+      h('a', { class: `tv-tile${mode === 'off' ? ' off' : ''}`, href: `#/tv/${encodeURIComponent(c.id)}`, 'aria-label': `${c.name}: ${mode === 'off' ? 'зараз не в ефірі' : 'дивитися тут'}` },
         mark, h('b', { text: c.name }),
-        h('small', { text: mode === 'off' ? 'Зараз не в ефірі' : 'Дивитися наживо' })));
+        mode === 'off' ? h('small', { text: 'Зараз не в ефірі' }) : h('span', { class: 'tv-badge here' }, icon('play'), 'Тут')));
   };
   const group = (g, gi) => h('section', { class: 'tv-group', 'aria-labelledby': `tvg${gi}` },
     h('h2', { id: `tvg${gi}`, text: g }),

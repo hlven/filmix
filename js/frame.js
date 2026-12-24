@@ -2,6 +2,7 @@
 // our button, Esc or the system back button, and returns focus to the button that opened it.
 import { h, icon } from './dom.js';
 import { embedFrameAttrs } from './logic.js';
+import { tokens } from './motion.js';
 
 let open = null;
 
@@ -18,11 +19,12 @@ export function openFrame({ src, title, opener = null }) {
   // Keep keyboard focus inside the dialog (close button <-> iframe).
   const onFocus = (ev) => { if (!el.contains(ev.target)) closeBtn.focus(); };
   function close() {
-    if (!el.isConnected) return;
+    if (!el.isConnected || el.classList.contains('closing')) return;
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('focusin', onFocus, true);
     window.removeEventListener('popstate', onPop);
-    el.remove();
+    el.classList.add('closing'); // backdrop fades, panel drops: 200 ms, then gone
+    setTimeout(() => el.remove(), tokens().sheetOut);
     document.body.style.overflow = '';
     open = null;
     if (pushed) { pushed = false; history.back(); }

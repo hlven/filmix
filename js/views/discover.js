@@ -14,7 +14,7 @@ const attribution = () => h('p', { class: 'tmdb' },
   h('img', { src: 'img/tmdb.svg', alt: 'TMDB', width: '120', height: '16' }),
   'Дані про фільми: TMDB. FILMIX використовує API TMDB, але TMDB не підтримує і не схвалює FILMIX.');
 
-/** A TMDB poster on our shelf (the URL is absolute https://image.tmdb.org/...). */
+/** A TMDB poster (the URL is absolute https://image.tmdb.org/...). */
 function dPoster(d) {
   const img = d.poster ? h('img', { src: d.poster, alt: '', loading: 'lazy', decoding: 'async' }) : null;
   const ph = h('span', { class: 'ph', 'aria-hidden': 'true' }, d.title || '', d.year ? h('small', { text: String(d.year) }) : null);
@@ -22,12 +22,11 @@ function dPoster(d) {
   return h('span', { class: 'obj' }, img || ph);
 }
 
-function dItem(d) {
+export function dItem(d) {
   const href = discoverHref(d);
   if (!href) return null;
   return h('a', { class: 'item', href, role: 'listitem' },
     h('span', { class: 'stand' }, dPoster(d)),
-    h('span', { class: 'plank', 'aria-hidden': 'true' }),
     h('span', { class: 'name', text: d.title }),
     d.in_library_id ? h('span', { class: 'facts go', text: 'Є у FILMIX' }) : (d.year ? h('span', { class: 'facts', text: String(d.year) }) : null),
     scoreLine(d));
@@ -40,8 +39,7 @@ function dShelf(title, items) {
   const id = `dr${++rid}`;
   return h('section', { class: 'sec', 'aria-labelledby': `${id}h` },
     h('div', { class: 'sec-head' }, h('h2', { id: `${id}h`, text: title })),
-    h('div', { class: 'row-wrap' }, h('div', { class: 'row', role: 'list' }, cards,
-      h('span', { class: 'item fill', 'aria-hidden': 'true' }, h('span', { class: 'stand' }, h('span', { class: 'obj' })), h('span', { class: 'plank' })))));
+    h('div', { class: 'row-wrap' }, h('div', { class: 'row', role: 'list', dataset: { shelf: `d|${title}` } }, cards)));
 }
 
 export async function render(root, { args, query }) {
@@ -69,7 +67,7 @@ export async function render(root, { args, query }) {
       status.textContent = items.length ? `Знайдено ${items.length} ${plural(items.length, ['назву', 'назви', 'назв'])}` : '';
       results.replaceChildren(items.length
         ? h('div', { class: 'grid', role: 'list' }, items.map(dItem).filter(Boolean))
-        : emptyState('Нічого не знайшли', `За «${text}» нічого немає. Спробуйте іншу назву або оригінальну, англійською.`,
+        : emptyState('Нічого не знайшли', `За «${text}» нічого немає. Спробуйте назву англійською.`,
           h('a', { class: 'btn btn-main', href: `#/requests?title=${encodeURIComponent(text)}`, text: 'Попросити фільм' })));
     } catch (e) {
       if (my !== seq) return;

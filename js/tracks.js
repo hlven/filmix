@@ -71,12 +71,22 @@ export function hlsPreferences(metaAudio = [], metaSubs = [], prefs = {}) {
 // line on every cue of the showing track and re-adds the active ones that changed.
 
 /**
- * Height in px of one snapped cue line. Mirrors `.pl-video::cue` in css/app.css
- * (font-size: clamp(18px, 4.2vmin, 40px); line-height: 1.3); keep the two in sync.
+ * Subtitle sizes (the player's «Розмір» setting). Each is `font-size: clamp(<min>px, <vmin>vmin,
+ * <max>px)` with line-height CUE_LINE_HEIGHT, and mirrors one `::cue` rule in css/player.css
+ * (`.player.sub-s|sub-m|sub-l .pl-video::cue`). Keep the two in sync (tests/tracks.test.js).
  */
-export function cueLineHeightPx(viewportW, viewportH) {
+export const CUE_SIZES = Object.freeze({
+  s: Object.freeze({ label: 'Малий', min: 14.4, vmin: 3.36, max: 32 }),
+  m: Object.freeze({ label: 'Середній', min: 18, vmin: 4.2, max: 40 }),
+  l: Object.freeze({ label: 'Великий', min: 22.5, vmin: 5.25, max: 50 }),
+});
+export const CUE_LINE_HEIGHT = 1.3;
+
+/** Height in px of one snapped cue line at subtitle size `size` (default medium). */
+export function cueLineHeightPx(viewportW, viewportH, size = 'm') {
+  const s = CUE_SIZES[size] || CUE_SIZES.m;
   const vmin = Math.min(viewportW, viewportH) / 100;
-  return Math.min(40, Math.max(18, 4.2 * vmin)) * 1.3;
+  return Math.min(s.max, Math.max(s.min, s.vmin * vmin)) * CUE_LINE_HEIGHT;
 }
 
 /**

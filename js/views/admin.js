@@ -1,17 +1,19 @@
 import { h, clear, icon, toast, confirmDialog, infoDialog, put } from '../dom.js';
 import { api } from '../api.js';
-import { invalidateCatalog } from '../store.js';
-import { formatBytes, adminDeletePath } from '../util.js';
+import { invalidateCatalog, getCatalog } from '../store.js';
+import { formatBytes, adminDeletePath, normalize } from '../util.js';
 import { dayLabel, diskSummary, requestMovedText, episodeText } from '../logic.js';
 import { avatarEl } from '../avatars.js';
 import { field, formError } from '../forms.js';
 import { qrSvg } from '../qr.js';
 import { requestCard, STATUS } from './requests.js';
+import { route } from '../main.js';
 
 // Usability review: one section at a time instead of one very long page.
 const SECTIONS = [
   ['people', 'Люди', 'Хто має акаунт, дитячі акаунти, скинути пароль.'],
-  ['invite', 'Запрошення', 'Посилання, за яким рідні створюють акаунт.'],
+  ['invite', 'Запрошення', 'Посилання або код, з яким рідні відкривають FILMIX на своєму пристрої.'],
+  ['devices', 'Пристрої', 'Де відкрито FILMIX. Будь-який пристрій можна вивести.'],
   ['requests', 'Прохання', 'Які фільми просять додати, і ваша відповідь.'],
   ['titles', 'Фільми', 'Назви, описи, трейлери; видалити фільм або серію.'],
   ['space', 'Місце', 'Скільки місця займають фільми на сервері.'],
@@ -29,7 +31,7 @@ export async function render(root, { me, args }) {
     sec));
   const refreshDisk = () => {};
   const draw = {
-    people: () => drawUsers(sec, me?.user), invite: () => drawInvite(sec), requests: () => drawRequests(sec),
+    people: () => drawUsers(sec, me?.user), invite: () => drawInvite(sec), devices: () => drawDevices(sec), requests: () => drawRequests(sec),
     titles: () => drawItems(sec, refreshDisk), space: () => drawDisk(sec),
   }[cur[0]];
   await draw().catch((e) => { if (e.status !== 0) clear(sec).append(head(sec), h('p', { class: 'form-err', text: 'Не вдалося завантажити.' })); });
@@ -105,7 +107,7 @@ async function drawInvite(sec) {
   const canShare = typeof navigator.share === 'function';
   const share = canShare ? h('button', { class: 'btn btn-main', type: 'button' }, icon('share'), 'Надіслати запрошення') : null;
   share?.addEventListener('click', async () => {
-    try { await navigator.share({ title: 'FILMIX', text: 'Запрошення до сімейного FILMIX. Відкрийте посилання і створіть акаунт:', url: r.link }); } catch { /* closed */ }
+    try { await navigator.share({ title: 'FILMIX', text: 'Запрошення до сімейного FILMIX. Відкрийте посилання і виберіть себе:', url: r.link }); } catch { /* closed */ }
   });
   const copy = h('button', { class: canShare ? 'btn btn-plain' : 'btn btn-main', type: 'button' }, icon('copy'), 'Копіювати посилання');
   copy.addEventListener('click', async () => {
@@ -116,21 +118,66 @@ async function drawInvite(sec) {
   });
   const rotate = h('button', { class: 'btn btn-text', type: 'button', text: 'Створити нове запрошення' });
   rotate.addEventListener('click', async () => {
-    const ok = await confirmDialog({ title: 'Створити нове запрошення?', text: 'Старе посилання і код перестануть працювати. Наявні акаунти залишаться.', ok: 'Створити' });
+    const revoke = h('input', { type: 'checkbox', id: 'rot-rev' });
+    const ok = await confirmDialog({
+      title: 'Створити нове запрошення?',
+      text: 'Старе посилання і код перестануть працювати. Акаунти залишаться.',
+      ok: 'Створити',
+      extra: h('label', { class: 'switch dlg-switch', for: 'rot-rev' }, revoke, h('span', { class: 'track', 'aria-hidden': 'true' }),
+        h('span', { class: 'txt' }, h('b', { text: 'Також вийти на всіх пристроях' }),
+          h('small', { text: 'Кожному пристрою, і цьому теж, знадобиться нове запрошення або пароль.' }))),
+    });
     if (!ok) return;
-    try { await api('/api/admin/invite/rotate', { method: 'POST' }); await drawInvite(sec); toast('Нове запрошення готове'); } catch { toast('Не вдалося.'); }
+    const all = revoke.checked;
+    try {
+      await api('/api/admin/invite/rotate', { method: 'POST', body: all ? { revoke_devices: true } : undefined });
+      if (all) { toast('Нове запрошення готове. Усі пристрої вийшли.'); route(); return; }
+      await drawInvite(sec);
+      toast('Нове запрошення готове');
+    } catch { toast('Не вдалося.'); }
   });
   const linkText = h('p', { class: 'link-text', text: r.link });
   clear(sec).append(head(sec), h('div', { class: 'invite' },
-    h('p', { class: 'muted', text: `Надішліть це посилання рідним або покажіть QR-код. Хто відкриє посилання, зможе створити акаунт. Код запрошення: ${r.code}` }),
+    h('p', { class: 'muted', text: `Надішліть це посилання рідним або покажіть QR-код. Хто відкриє посилання, побачить на своєму пристрої акаунти родини і зможе додати себе. Код запрошення: ${r.code}` }),
     linkText,
     h('div', { class: 'form-row' }, share, copy, rotate),
     h('div', { class: 'qr' }, qrSvg(r.link, 'QR-код запрошення'))));
 }
 
+// ---------- devices (SPEC-v2.3 1) ----------
+async function drawDevices(sec) {
+  const r = await api('/api/admin/devices');
+  const list = h('ul', { class: 'adm-list' });
+  clear(sec).append(head(sec), list);
+  const none = () => { if (!list.children.length) list.append(h('li', { class: 'muted', text: 'Жоден пристрій ще не відкривав FILMIX.' })); };
+  for (const d of r.devices || []) {
+    const seen = d.last_seen_at ? `Останній раз: ${dayLabel(d.last_seen_at).toLowerCase()}.` : 'Ще не використовувався.';
+    const added = d.created_at ? ` Додано: ${dayLabel(d.created_at).toLowerCase()}.` : '';
+    const who = (d.accounts || []).length ? `Акаунти: ${d.accounts.join(', ')}.` : 'Ще ніхто не входив.';
+    const out = h('button', { class: 'btn btn-danger-quiet btn-sm', type: 'button' }, icon('out'), 'Вивести');
+    const name = d.label || 'Пристрій без назви';
+    const li = h('li', { class: 'adm-item' },
+      h('div', { class: 'adm-main' }, h('div', null, h('strong', { text: name }), h('span', { class: 'muted', text: `${who} ${seen}${added}` }))),
+      h('div', { class: 'adm-actions' }, out));
+    out.addEventListener('click', async () => {
+      const ok = await confirmDialog({ title: `Вивести «${name}»?`, text: 'На цьому пристрої закриються всі акаунти. Щоб дивитися там знову, знадобиться запрошення або пароль.', ok: 'Вивести', danger: true });
+      if (!ok) return;
+      try {
+        await api(`/api/admin/devices/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
+        li.remove();
+        none();
+        toast('Пристрій виведено');
+      } catch (e) { if (e.status !== 401) toast('Не вдалося.'); }
+    });
+    list.append(li);
+  }
+  none();
+}
+
 // ---------- requests ----------
 async function drawRequests(sec, status = 'new') {
-  const r = await api(`/api/admin/requests${status ? `?status=${status}` : ''}`);
+  const [r, titles] = await Promise.all([api(`/api/admin/requests${status ? `?status=${status}` : ''}`), getCatalog().catch(() => [])]);
+  libTitles = titles.slice().sort((a, b) => a.title.localeCompare(b.title, 'uk'));
   const filter = h('div', { class: 'seasons', role: 'group', 'aria-label': 'Які прохання показати' },
     [['new', 'Нові'], ['added', 'Додані'], ['declined', 'Відхилені'], ['', 'Усі']].map(([v, t]) =>
       h('button', { class: 'chip', type: 'button', 'aria-pressed': String(v === status), text: t, onclick: () => drawRequests(sec, v).catch(() => toast('Не вдалося завантажити.')) })));
@@ -141,22 +188,38 @@ async function drawRequests(sec, status = 'new') {
   for (const q of items) list.append(requestRow(q, status, list));
 }
 
+let libTitles = []; // the library, A–Я, for «Який фільм додали?»
+
 // Saving one request touches only that card, so replies typed into other cards stay.
 function requestRow(q, filter, list) {
   const sel = h('select', { name: 'status' }, Object.entries(STATUS).map(([v, t]) => h('option', { value: v, text: t })));
   sel.value = q.status;
   const reply = h('textarea', { name: 'reply', rows: '2', maxlength: '300' });
   reply.value = q.reply || '';
+  // «Додано»: pick the title from the library; it then goes into the author's Мій список
+  const guess = q.item_id || libTitles.find((i) => normalize(i.title) === normalize(q.title))?.id || '';
+  const pick = h('select', { name: 'item_id' }, h('option', { value: '', text: 'Оберіть назву' }), libTitles.map((i) => h('option', { value: String(i.id), text: `${i.title}${i.year ? ` (${i.year})` : ''}` })));
+  pick.value = String(guess);
+  const fPick = field(`rq-${q.id}-i`, 'Який фільм додали', pick, { select: true, hint: 'Фільм з’явиться в «Моєму списку» автора прохання, якщо він доступний для цього акаунта.' });
+  const syncPick = () => { fPick.hidden = sel.value !== 'added'; };
+  sel.addEventListener('change', syncPick);
+  syncPick();
   const save = h('button', { class: 'btn btn-main btn-sm', type: 'submit', text: 'Зберегти' });
   const del = h('button', { class: 'btn btn-danger-quiet btn-sm', type: 'button' }, icon('trash'), 'Видалити');
   const form = h('form', { class: 'adm-sub', novalidate: true },
     field(`rq-${q.id}-s`, 'Стан', sel, { select: true }),
+    fPick,
     field(`rq-${q.id}-r`, 'Відповідь (бачить автор)', reply),
     h('div', { class: 'adm-actions' }, save, del));
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     try {
-      const saved = await api(`/api/admin/requests/${encodeURIComponent(q.id)}`, { method: 'PATCH', body: { status: sel.value, reply: reply.value.trim() } });
+      const body = { status: sel.value, reply: reply.value.trim() };
+      if (sel.value === 'added') {
+        const hit = libTitles.find((i) => String(i.id) === pick.value);
+        body.item_id = hit ? hit.id : null;
+      }
+      const saved = await api(`/api/admin/requests/${encodeURIComponent(q.id)}`, { method: 'PATCH', body });
       toast(requestMovedText(saved?.status || sel.value, filter));
       const moved = filter && (saved?.status || sel.value) !== filter;
       if (moved) { card.remove(); if (!list.children.length) list.append(h('li', { class: 'muted', text: 'Прохань немає.' })); return; }

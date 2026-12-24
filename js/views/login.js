@@ -1,19 +1,25 @@
 import { h } from '../dom.js';
 import { api, setToken } from '../api.js';
 import { resetStore, setUser, rememberTempPassword } from '../store.js';
-import { go, deviceName } from '../main.js';
+import { go, logoSlot } from '../main.js';
+import { deviceName, deviceFromSession } from '../device.js';
 import { field, passwordField, fail, clearErrors, formError, waitText } from '../forms.js';
+import { posterWall } from './welcome.js';
 
-const SHELF = ['spring', 'sintel', 'wing-it', 'big-buck-bunny', 'coffee-run'];
+/** The sign-in screens share the logo. */
+export function authFrame() {
+  return [h('div', { class: 'auth-top' }, h('a', { class: 'brand-link', href: '#/', 'aria-label': 'FILMIX' }, logoSlot()))];
+}
 
-/** The login and join screens share the wordmark and (for login) a small shelf of posters. */
-export function authFrame(withShelf) {
-  return [
-    h('div', { class: 'auth-top' }, h('a', { class: 'wordmark', href: '#/login', text: 'FILMIX' })),
-    withShelf ? h('div', { class: 'auth-shelf', 'aria-hidden': 'true' },
-      SHELF.map((n) => h('span', { class: 'obj' }, h('img', { src: `img/shelf-${n}.webp`, alt: '', width: '168', height: '238' })))) : null,
-    withShelf ? h('div', { class: 'auth-plank', 'aria-hidden': 'true' }) : null,
-  ];
+/**
+ * Join and password sign-in: the welcome screen's poster wall, dimmer, behind the form on a solid
+ * dark panel, so every entry screen looks like one product (static under reduced motion).
+ */
+export function authScreen(...children) {
+  return h('div', { class: 'auth-screen' },
+    posterWall(),
+    h('div', { class: 'wall-scrim auth-scrim', 'aria-hidden': 'true' }),
+    h('div', { class: 'auth auth-panel' }, authFrame(), children));
 }
 
 export async function render(root) {
@@ -35,6 +41,7 @@ export async function render(root) {
       setToken(r.token);
       resetStore();
       setUser(r.user);
+      await deviceFromSession(); // SPEC-v2.3: a password sign-in unlocks this device too
       if (r.user?.must_change_password) { rememberTempPassword(pass.input.value); go('#/password', { replace: true }); return; }
       go('#/', { replace: true });
     } catch (e) {
@@ -45,11 +52,11 @@ export async function render(root) {
       else formError(form, 'Не вдалося увійти. Спробуйте ще раз.');
     }
   });
-  root.append(h('div', { class: 'auth' }, authFrame(true),
-    h('h1', { text: 'Вхід' }),
-    h('p', { class: 'lead', text: 'Ім’я та пароль, які ви вибрали, коли створювали акаунт.' }),
+  root.append(authScreen(
+    h('h1', { text: 'Увійти з паролем' }),
+    h('p', { class: 'lead', text: 'Ім’я та пароль вашого акаунта. Після входу цей пристрій покаже акаунти родини.' }),
     form,
-    h('p', { class: 'alt' }, 'Є запрошення? ', h('a', { href: '#/join', text: 'Створити акаунт' })),
+    h('p', { class: 'alt' }, 'Є запрошення? ', h('a', { href: '#/join', text: 'Ввести код' })),
     h('p', { class: 'alt muted', text: 'Забули пароль? Попросіть того, хто вас запросив, скинути його.' })));
   name.focus();
 }
