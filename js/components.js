@@ -23,24 +23,19 @@ export function stillImg(item, eager = false) {
   return img(src, '', '', () => h('span', { class: 'ph', 'aria-hidden': 'true' }, item.title || ''), eager);
 }
 
-/** Rating and age as small chips on the poster's corner (nothing when neither exists). */
+/** Rating chip on the poster's corner (age ratings intentionally hidden). */
 function posterChips(item) {
-  const r = ratingText(item.rating), a = ageBadge(item.age_rating);
-  if (!r && !a) return null;
+  const r = ratingText(item.rating);
+  if (!r) return null;
   return h('span', { class: 'chips', 'aria-hidden': 'true' },
-    r ? h('span', { class: 'chip-r' }, icon('star', 'ico star'), r) : null,
-    a ? h('span', { class: 'chip-a', text: a }) : null);
+    h('span', { class: 'chip-r' }, icon('star', 'ico star'), r));
 }
 
-/** What a screen reader hears for a poster: «Сон слонів, 2006, 7,4, 12+» (audit fix 22). */
+/** What a screen reader hears for a poster: «Сон слонів, 2006, 7,4». */
 function posterLabel(item) {
-  return [item.title, item.year, ratingText(item.rating), ageBadge(item.age_rating)].filter(Boolean).join(', ');
+  return [item.title, item.year, ratingText(item.rating)].filter(Boolean).join(', ');
 }
 
-/**
- * The hover strip's one line: «2022 · 4 хв» and then «· Мультфільм» as its own piece, which CSS
- * drops onto a clipped second line when the poster is too narrow for it.
- */
 function infoText(item) {
   const parts = metaParts(item).filter((p) => p.kind !== 'rating' && p.kind !== 'age');
   const head = parts.filter((p) => p.kind !== 'type').map((p) => p.text).join(' · ');
@@ -72,46 +67,93 @@ export function ratingEl(r) {
   return t ? h('span', { class: 'rating', 'aria-label': `Оцінка ${t} з 10` }, icon('star', 'ico star'), h('span', { 'aria-hidden': 'true', text: t })) : null;
 }
 
-/** Small outlined age badge such as «12+». */
-export function ageEl(a) {
-  const t = ageBadge(a);
-  return t ? h('span', { class: 'age', 'aria-label': `Вік: ${t}`, text: t }) : null;
+/** Age badges intentionally disabled per user preference. */
+export function ageEl() {
+  return null;
 }
 
-/** Rating and age on one line, or nothing. */
+/** Rating on one line, or nothing. */
 export function scoreLine(item, cls = 'score') {
-  const r = ratingEl(item.rating), a = ageEl(item.age_rating);
-  return r || a ? h('span', { class: cls }, r, a) : null;
+  const r = ratingEl(item.rating);
+  return r ? h('span', { class: cls }, r) : null;
 }
 
-/** «★ 7,4 · 2010 · 15 хв · 12+ · Мультфільм»: only the parts that exist. */
+/** «★ 7,4 · 2010 · 15 хв · Мультфільм»: only the parts that exist (no age badges). */
 export function metaLine(item, cls = 'meta') {
-  const parts = metaParts(item);
+  const parts = metaParts(item).filter((p) => p.kind !== 'age');
   if (!parts.length) return null;
   const out = [];
   parts.forEach((p, i) => {
     if (i) out.push(h('span', { class: 'sep', 'aria-hidden': 'true', text: '·' }));
     if (p.kind === 'rating') out.push(h('span', { class: 'm-r', 'aria-label': `Оцінка ${p.text} з 10` }, icon('star', 'ico star'), h('span', { 'aria-hidden': 'true', text: p.text })));
-    else if (p.kind === 'age') out.push(h('span', { class: 'm-a', 'aria-label': `Вік: ${p.text}`, text: p.text }));
     else out.push(h('span', { text: p.text }));
   });
   return h('p', { class: cls }, out);
 }
 
-function rowButtons(row) {
+/**
+ * Make any horizontal `.row` smoothly scrollable on desktop & touch (zero resize listener leak):
+ * - Prev / Next arrow buttons synced via scroll + ResizeObserver
+ * - Mouse click-and-drag horizontal panning
+ * - Shift + mouse wheel horizontal scrolling
+ */
+export function attachRowScroll(row) {
   const prev = h('button', { class: 'row-btn prev', type: 'button', hidden: true, 'aria-label': 'Гортати назад' }, icon('back'));
   const next = h('button', { class: 'row-btn next', type: 'button', hidden: true, 'aria-label': 'Гортати далі' }, icon('chev'));
-  const by = (d) => row.scrollBy({ left: d * row.clientWidth * 0.8, behavior: reduce.matches ? 'instant' : 'smooth' });
-  prev.addEventListener('click', () => by(-1));
-  next.addEventListener('click', () => by(1));
+  const by = (d) => row.scrollBy({ left: d * Math.max(260, row.clientWidth * 0.8), behavior: reduce.matches ? 'instant' : 'smooth' });
+  prev.addEventListener('click', (e) => { e.preventDefault(); by(-1); });
+  next.addEventListener('click', (e) => { e.preventDefault(); by(1); });
   const sync = () => {
-    prev.hidden = row.scrollLeft < 8;
-    next.hidden = row.scrollLeft + row.clientWidth > row.scrollWidth - 8;
+    const overflow = row.scrollWidth - row.clientWidth > 12;
+    prev.hidden = !overflow || row.scrollLeft < 8;
+    next.hidden = !overflow || row.scrollLeft + row.clientWidth > row.scrollWidth - 8;
   };
   row.addEventListener('scroll', sync, { passive: true });
-  // The observer belongs to the row and goes with it (a window listener kept every old page alive).
-  if (typeof ResizeObserver === 'function') new ResizeObserver(sync).observe(row);
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(sync);
+    ro.observe(row);
+  }
   requestAnimationFrame(sync);
+  setTimeout(sync, 250);
+
+  let down = false, dragged = false, startX = 0, startLeft = 0;
+  row.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    down = true;
+    dragged = false;
+    startX = e.clientX;
+    startLeft = row.scrollLeft;
+  });
+  row.addEventListener('pointermove', (e) => {
+    if (!down) return;
+    const dx = e.clientX - startX;
+    if (!dragged && Math.abs(dx) > 6) {
+      dragged = true;
+      row.classList.add('dragging');
+    }
+    if (dragged) {
+      row.scrollLeft = startLeft - dx;
+      e.preventDefault();
+    }
+  });
+  const endDrag = () => {
+    if (!down) return;
+    down = false;
+    row.classList.remove('dragging');
+    if (dragged) setTimeout(() => { dragged = false; }, 60);
+  };
+  row.addEventListener('pointerup', endDrag);
+  row.addEventListener('pointercancel', endDrag);
+  row.addEventListener('pointerleave', endDrag);
+  row.addEventListener('click', (e) => {
+    if (dragged) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  row.addEventListener('wheel', (e) => {
+    if (e.shiftKey && Math.abs(e.deltaY) > 0) {
+      row.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  }, { passive: false });
   return [prev, next];
 }
 
@@ -121,7 +163,7 @@ export function shelf(title, items, { more = null, rowsFor = null, first = false
   const id = nextId('r');
   const row = h('div', { class: 'row', id, role: 'list', dataset: { shelf: title } },
     items.map((it) => { const a = posterItem(it, rowsFor ? rowsFor(it.id) : null); a.setAttribute('role', 'listitem'); return a; }));
-  const [prev, next] = rowButtons(row);
+  const [prev, next] = attachRowScroll(row);
   return h('section', { class: `sec${first ? ' sec-first' : ''}`, 'aria-labelledby': `${id}h` },
     h('div', { class: 'sec-head' }, h('h2', { id: `${id}h`, text: title }),
       more ? h('a', { href: more, 'aria-label': `${title}: усі` }, 'Усі', icon('chev', 'ico more-ico')) : null),

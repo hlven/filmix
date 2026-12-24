@@ -134,7 +134,7 @@ async function titlePage(root, kind, rawId) {
     h('div', { class: 't-main' }, dPoster(d),
       h('div', null, h('h1', { text: d.title }),
         d.original_title && d.original_title !== d.title ? h('p', { class: 'orig', text: d.original_title }) : null,
-        h('p', { class: 'score big' }, ratingEl(d.rating), ageEl(d.age_rating)))),
+        h('p', { class: 'score big' }, ratingEl(d.rating)))),
     h('div', { class: 't-body' },
       h('p', { class: 't-facts', text: sentence }),
       h('p', { class: 'muted', text: d.in_library_id ? 'Цей фільм уже є у FILMIX.' : 'Цього поки немає у FILMIX: його можна попросити додати.' }),

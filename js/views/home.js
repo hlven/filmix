@@ -1,29 +1,90 @@
-import { h, clear, icon, put, toast, img } from '../dom.js';
+import { h, clear, icon, put, toast, img, fadeIn } from '../dom.js';
 import { api, mediaUrl, hasDevice, storage } from '../api.js';
-import { getCatalog, getContinue, getWatchlist, getHistory, getMe, setInWatchlist, invalidateProgress } from '../store.js';
+import { getCatalog, getContinue, getWatchlist, getHistory, getMe, setInWatchlist, invalidateProgress, onlineKnownOn, getOnlineHome } from '../store.js';
 import { contRow, shelf, posterGrid, emptyState, skeletonHome, stillImg, metaLine } from '../components.js';
+import { oShelf, onlineHref, resolveImg } from './online.js';
 import { resumeAction, cleanOverview } from '../logic.js';
-import { homeShelves, continueRows, pinNudge, delayedAction, requestNoticeKind } from '../rules.js';
+import { homeShelves, continueRows, pinNudge, requestNoticeKind } from '../rules.js';
 import { pickerAccounts } from '../device.js';
 import { mountBars } from '../progress.js';
 import { pushIn, isReduced, tokens } from '../motion.js';
 import { openSheet } from '../sheet.js';
 
-let seenHome = false; // the continue row fills from 0 once per session
-const K_NUDGE = 'fx_pin_nudge_'; // + user id: «Не треба» on the kids PIN card
+let seenHome = false;
+const K_NUDGE = 'fx_pin_nudge_';
 
 export async function render(root, { me }) {
   document.title = 'FILMIX';
   const page = h('div', { class: 'home' }, skeletonHome());
   root.append(page);
-  const [items, contAll, watch, hist, fresh, reqs] = await Promise.all([
-    getCatalog(), getContinue().catch(() => []), getWatchlist().catch(() => []), getHistory().catch(() => ({ items: [] })),
-    getMe(true).catch(() => me), // fresh requests_unread
+
+  const onlineOn = onlineKnownOn();
+  const [items, contAll, watch, hist, fresh, reqs, onlineHome] = await Promise.all([
+    getCatalog().catch(() => []),
+    getContinue().catch(() => []),
+    getWatchlist().catch(() => []),
+    getHistory().catch(() => ({ items: [] })),
+    getMe(true).catch(() => me),
     api('/api/requests', { quiet: true }).then((r) => r.items || []).catch(() => []),
+    onlineOn ? getOnlineHome().catch(() => null) : Promise.resolve(null),
   ]);
   me = fresh || me;
   const user = me?.user;
   clear(page);
+
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const cont = continueRows(contAll);
+  const rowsByItem = new Map();
+  for (const c of cont) rowsByItem.set(c.item_id, [c]);
+  for (const r of hist.items) { if (!rowsByItem.has(r.item_id)) rowsByItem.set(r.item_id, []); rowsByItem.get(r.item_id).push(r); }
+  const rowsFor = (id) => rowsByItem.get(id) || null;
+  const animate = !seenHome;
+  seenHome = true;
+
+  // Unified v2.4 «Кінозал» Home with online sources + local continue/watchlist/library
+  if (onlineOn) {
+    const oRows = onlineHome?.rows || [];
+    const oHero = onlineHome?.hero || [];
+    const heroCtl = oHero.length ? onlineHero(oHero) : null;
+    document.body.classList.toggle('over', !!heroCtl);
+    page.classList.toggle('no-hero', !heroCtl);
+
+    if (!oRows.length && !items.length) {
+      document.body.classList.remove('over');
+      page.append(emptyState('Каталог завантажується',
+        'Зачекайте кілька секунд і натисніть «Оновити».',
+        h('button', {
+          class: 'btn btn-main', type: 'button', text: 'Оновити',
+          onclick: async () => {
+            clear(page).append(skeletonHome());
+            await getOnlineHome(true).catch(() => null);
+            clear(page);
+            render(root, { me });
+          },
+        })));
+      return undefined;
+    }
+
+    const contEl = contRow(cont, { animate });
+    if (contEl) wireContinue(contEl, cont);
+
+    put(page,
+      user?.kids ? null : h('nav', { class: 'home-chips', 'aria-label': 'Що дивитися' },
+        h('a', { href: '#/catalog?type=movie', text: 'Фільми' }),
+        h('a', { href: '#/catalog?type=series', text: 'Серіали' }),
+        h('a', { href: '#/catalog?type=kids', text: 'Мультфільми' })),
+      heroCtl?.el,
+      contEl,
+      requestNotice(reqs, byId, me),
+      shelf('Мій список', watch, { more: '#/list', rowsFor }),
+      oRows.map((r) => oShelf(r.title, r.items, { more: r.more })),
+      items.length ? shelf('У бібліотеці на сервері', items.slice(0, 16), { more: '#/catalog', rowsFor }) : null);
+    mountBars(page);
+    nudgeCard(user).then((card) => { if (card && page.isConnected) (contEl || heroCtl?.el || page.firstChild)?.after(card); });
+    return () => heroCtl?.stop();
+  }
+
+  // Pure local-library mode
   if (!items.length) {
     document.body.classList.remove('over');
     page.append(user?.kids
@@ -33,16 +94,7 @@ export async function render(root, { me }) {
         h('a', { class: 'btn btn-main', href: '#/requests', text: 'Попросити фільм' })));
     return undefined;
   }
-  const byId = new Map(items.map((i) => [i.id, i]));
-  const cont = continueRows(contAll);
-  const rowsByItem = new Map();
-  for (const c of cont) rowsByItem.set(c.item_id, [c]);
-  for (const r of hist.items) { if (!rowsByItem.has(r.item_id)) rowsByItem.set(r.item_id, []); rowsByItem.get(r.item_id).push(r); }
-  const rowsFor = (id) => rowsByItem.get(id) || null;
 
-  const animate = !seenHome;
-  seenHome = true;
-  // The hero: what this person is watching first («Продовжити з 12:40»), then the newest titles.
   const lead = cont[0] && byId.get(cont[0].item_id);
   const withBack = items.filter((i) => i.backdrop);
   let heroItems = [lead, ...withBack.filter((i) => i !== lead)].filter(Boolean).slice(0, 4);
@@ -61,18 +113,18 @@ export async function render(root, { me }) {
   put(page,
     user?.kids ? null : h('nav', { class: 'home-chips', 'aria-label': 'Що дивитися' },
       h('a', { href: '#/catalog?type=movie', text: 'Фільми' }), h('a', { href: '#/catalog?type=series', text: 'Серіали' }),
-      h('a', { href: '#/catalog?genre=%D0%90%D0%BD%D1%96%D0%BC%D0%B0%D1%86%D1%96%D1%8F', text: 'Мультфільми' })),
+      h('a', { href: '#/catalog?type=kids', text: 'Мультфільми' })),
     heroCtl?.el,
     contEl,
     requestNotice(reqs, byId, me),
     shelf('Мій список', watch, { more: '#/list', rowsFor }),
     shelves);
   mountBars(page);
-  nudgeCard(user).then((card) => { if (card && page.isConnected) (contEl || heroCtl?.el || page.firstChild).after(card); });
+  nudgeCard(user).then((card) => { if (card && page.isConnected) (contEl || heroCtl?.el || page.firstChild)?.after(card); });
   return () => heroCtl?.stop();
 }
 
-/** An answered request: «Додали «Назва», як ви просили» with «Дивитися», or a plain line. */
+/** v2.4 review M-3 fixed: clicking «Дивитися» or «Сховати» marks the reply seen so the banner clears. */
 function requestNotice(reqs, byId, me) {
   const kind = requestNoticeKind(reqs, me?.requests_unread ?? me?.user?.requests_unread);
   if (!kind) return null;
@@ -80,7 +132,6 @@ function requestNotice(reqs, byId, me) {
   const added = kind.kind === 'added' ? kind.req : null;
   if (added) {
     const it = byId.get(added.item_id);
-    // review M-3: «Дивитися» or «Сховати» marks the answers read, so the card shows until one is used
     const seen = () => api('/api/requests/seen', { method: 'POST', quiet: true }).catch(() => {});
     const card = h('div', { class: 'notice notice-added' },
       it ? h('span', { class: 'notice-poster', 'aria-hidden': 'true' }, img(mediaUrl(it.poster), '', '', () => null)) : null,
@@ -95,7 +146,6 @@ function requestNotice(reqs, byId, me) {
     h('span', { class: 'notice-go', text: 'Переглянути' }));
 }
 
-/** The card fades and its height closes (a plain fade under reduced motion), then it leaves; focus goes on. */
 function hideNotice(card) {
   const t = tokens();
   const next = card.nextElementSibling;
@@ -110,11 +160,9 @@ function hideNotice(card) {
   card.animate(frames, { duration: t.reduced ? 120 : 220, easing: 'cubic-bezier(.22, 1, .36, 1)', fill: 'forwards' }).finished.catch(() => {}).then(done);
 }
 
-/** Kids on this device and no PIN on mine: a one-time card (fix 11). */
 async function nudgeCard(user) {
   if (!user || !hasDevice()) return null;
   const key = K_NUDGE + user.id;
-  // ask the server for the picker only when this account could need the card at all
   if (!pinNudge({ user, accounts: [{ kids: true }], dismissed: storage.getItem(key) === '1' })) return null;
   const accounts = await pickerAccounts().catch(() => []);
   if (!pinNudge({ user, accounts, dismissed: storage.getItem(key) === '1' })) return null;
@@ -126,10 +174,6 @@ async function nudgeCard(user) {
   return card;
 }
 
-/**
- * «⋯» on each continue card (and a 500 ms long press): «Прибрати з «Продовжити»» and
- * «Про фільм». Removing collapses the card (neighbours slide in) and offers «Повернути» for 5 s.
- */
 function wireContinue(sec, entries) {
   const row = sec.querySelector('.cont-row');
   [...row.children].forEach((card, k) => {
@@ -184,7 +228,6 @@ function wireContinue(sec, entries) {
   }
 }
 
-/** The card fades and shrinks, then leaves; the cards after it slide into its place (FLIP). */
 async function collapse(card) {
   const t = tokens();
   const after = [];
@@ -200,10 +243,84 @@ async function collapse(card) {
   });
 }
 
-// The hero: featured titles cross-dissolve when the indicator under them fills (7 s). The fill is a
-// CSS animation, so pausing it (hover, focus, hidden tab, out of view, the pause button, a tapped
-// indicator, reduced motion) also stops the change: the slide moves on only when its bar is full.
-// Automatic changes are not announced; a change the person asks for is (a hidden status line).
+// v2.4 full-bleed Hero for unified online items
+function onlineHero(list) {
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  let i = 0, paused = isReduced(), hold = false, inView = true;
+  const slides = list.map((it, k) => {
+    const backSrc = resolveImg(it.backdrop);
+    const postSrc = resolveImg(it.poster);
+    return h('div', { class: `slide${k === 0 ? ' on' : ''}${backSrc ? '' : ' poster-slide'}`, 'aria-hidden': 'true' },
+      backSrc
+        ? fadeIn(h('img', { src: backSrc, alt: '', loading: k === 0 ? 'eager' : 'lazy', decoding: 'async' }))
+        : (postSrc ? [
+          fadeIn(h('img', { src: postSrc, alt: '', class: 'slide-blur', loading: k === 0 ? 'eager' : 'lazy', decoding: 'async' })),
+          fadeIn(h('img', { src: postSrc, alt: '', class: 'slide-poster', loading: k === 0 ? 'eager' : 'lazy', decoding: 'async' })),
+        ] : null));
+  });
+  const title = h('h2', { class: 'hero-t', id: 'hero-t' });
+  const meta = h('div', { class: 'hero-meta' });
+  const ov = h('p', { class: 'ov' });
+  const said = h('p', { class: 'vh', role: 'status', 'aria-live': 'polite' });
+  const play = h('a', { class: 'btn btn-main btn-lg' });
+  const segs = list.map((it, k) => h('button', { type: 'button', class: 'seg', 'aria-label': `Показати: ${it.title}`, onclick: () => { show(k); setPaused(true); said.textContent = it.title; } }, h('span', { class: 'seg-bar' }, h('i'))));
+  const pp = h('button', { type: 'button', class: 'pp' });
+  const body = h('div', { class: 'hero-body' }, title, meta, ov, said, h('div', { class: 'hero-act' }, play));
+  const ind = list.length > 1 ? h('div', { class: 'hero-ind' }, h('div', { class: 'segs' }, segs), isReduced() ? null : pp) : null;
+  const el = h('section', { class: 'hero', 'aria-roledescription': 'карусель', 'aria-label': 'Що подивитися' }, slides, h('div', { class: 'hero-scrim', 'aria-hidden': 'true' }), body, ind);
+
+  const pushes = [];
+  const running = () => !paused && !hold && inView && !document.hidden;
+  const sync = () => el.classList.toggle('held', !running());
+  function show(n) {
+    const was = i;
+    i = (n + list.length) % list.length;
+    const it = list[i];
+    slides.forEach((s, k) => s.classList.toggle('on', k === i));
+    if (was !== i) pushes[was]?.pause();
+    pushes[i]?.cancel();
+    if (it.backdrop) pushes[i] = pushIn(slides[i].querySelector('img'));
+    segs.forEach((d, k) => { d.setAttribute('aria-current', String(k === i)); d.classList.remove('on'); });
+    void segs[i]?.offsetWidth;
+    segs[i]?.classList.add('on');
+    title.textContent = it.title;
+    title.classList.toggle('long', it.title.length > 28);
+    title.title = it.title;
+    put(clear(meta), metaLine({ ...it, age_rating: null }, 'meta'));
+    ov.textContent = it.overview || '';
+    ov.hidden = !ov.textContent;
+    put(clear(play), icon('play'), h('span', { text: 'Дивитися' }));
+    play.href = onlineHref(it);
+  }
+  function setPaused(p) {
+    paused = p;
+    pp.replaceChildren(icon(p ? 'play' : 'pause'));
+    pp.setAttribute('aria-label', p ? 'Продовжити показ' : 'Зупинити показ');
+    sync();
+  }
+  segs.forEach((s, k) => s.querySelector('i').addEventListener('animationend', () => { if (k === i && running()) show(i + 1); }));
+  pp.addEventListener('click', () => setPaused(!paused));
+  el.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') { hold = true; sync(); } });
+  el.addEventListener('pointerleave', () => { hold = false; sync(); });
+  el.addEventListener('focusin', () => { hold = true; sync(); });
+  el.addEventListener('focusout', (e) => { if (!el.contains(e.relatedTarget)) { hold = false; sync(); } });
+  const onVis = () => sync();
+  document.addEventListener('visibilitychange', onVis);
+  const onReduce = () => { if (reduce.matches) setPaused(true); };
+  reduce.addEventListener('change', onReduce);
+  const io = new IntersectionObserver((es) => { inView = es[es.length - 1].isIntersecting; sync(); }, { threshold: 0.35 });
+  io.observe(el);
+  show(0);
+  setPaused(paused);
+  return {
+    el,
+    stop: () => {
+      io.disconnect(); reduce.removeEventListener('change', onReduce); document.removeEventListener('visibilitychange', onVis);
+      pushes.forEach((a) => a?.cancel());
+    },
+  };
+}
+
 function hero(list, rowsFor, inList) {
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   let i = 0, paused = isReduced(), hold = false, inView = true;
@@ -222,7 +339,7 @@ function hero(list, rowsFor, inList) {
   const pp = h('button', { type: 'button', class: 'pp' });
   const body = h('div', { class: 'hero-body' }, title, meta, ov, said,
     h('div', { class: 'hero-act' }, play, more, listBtn));
-  const ind = list.length > 1 ? h('div', { class: 'hero-ind' }, h('div', { class: 'segs' }, segs), pp) : null;
+  const ind = list.length > 1 ? h('div', { class: 'hero-ind' }, h('div', { class: 'segs' }, segs), isReduced() ? null : pp) : null;
   const el = h('section', { class: 'hero', 'aria-roledescription': 'карусель', 'aria-label': 'Що подивитися' }, slides, h('div', { class: 'hero-scrim', 'aria-hidden': 'true' }), body, ind);
 
   const drawList = (it) => {
@@ -253,12 +370,11 @@ function hero(list, rowsFor, inList) {
     i = (n + list.length) % list.length;
     const it = list[i];
     slides.forEach((s, k) => s.classList.toggle('on', k === i));
-    // Push-in: the shown backdrop moves 1.0 -> 1.06; the one leaving freezes where it is.
     if (was !== i) pushes[was]?.pause();
     pushes[i]?.cancel();
     pushes[i] = pushIn(slides[i].querySelector('img'));
     segs.forEach((d, k) => { d.setAttribute('aria-current', String(k === i)); d.classList.remove('on'); });
-    void segs[i]?.offsetWidth; // restart the fill on the current indicator
+    void segs[i]?.offsetWidth;
     segs[i]?.classList.add('on');
     title.textContent = it.title;
     title.classList.toggle('long', it.title.length > 28);

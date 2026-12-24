@@ -1,6 +1,6 @@
 import { h, clear, icon, toast, confirmDialog, infoDialog, put } from '../dom.js';
 import { api } from '../api.js';
-import { invalidateCatalog, getCatalog } from '../store.js';
+import { invalidateCatalog, invalidateOnlineHome, getCatalog } from '../store.js';
 import { formatBytes, adminDeletePath, normalize } from '../util.js';
 import { dayLabel, diskSummary, requestMovedText, episodeText } from '../logic.js';
 import { avatarEl } from '../avatars.js';
@@ -14,6 +14,7 @@ const SECTIONS = [
   ['people', 'Люди', 'Хто має акаунт, дитячі акаунти, скинути пароль.'],
   ['invite', 'Запрошення', 'Посилання або код, з яким рідні відкривають FILMIX на своєму пристрої.'],
   ['devices', 'Пристрої', 'Де відкрито FILMIX. Будь-який пристрій можна вивести.'],
+  ['proxy', 'Проксі і TMDB', 'TMDB API ключ для оцінок, HD-фонів, кадрів і трейлерів, плюс пул проксі й Kill-Switch.'],
   ['requests', 'Прохання', 'Які фільми просять додати, і ваша відповідь.'],
   ['titles', 'Фільми', 'Назви, описи, трейлери; видалити фільм або серію.'],
   ['space', 'Місце', 'Скільки місця займають фільми на сервері.'],
@@ -31,7 +32,8 @@ export async function render(root, { me, args }) {
     sec));
   const refreshDisk = () => {};
   const draw = {
-    people: () => drawUsers(sec, me?.user), invite: () => drawInvite(sec), devices: () => drawDevices(sec), requests: () => drawRequests(sec),
+    people: () => drawUsers(sec, me?.user), invite: () => drawInvite(sec), devices: () => drawDevices(sec),
+    proxy: () => drawProxy(sec), requests: () => drawRequests(sec),
     titles: () => drawItems(sec, refreshDisk), space: () => drawDisk(sec),
   }[cur[0]];
   await draw().catch((e) => { if (e.status !== 0) clear(sec).append(head(sec), h('p', { class: 'form-err', text: 'Не вдалося завантажити.' })); });
@@ -337,8 +339,6 @@ async function editItem(li, it, sec, refreshDisk) {
   const oldTrailer = trailerLink(meta.trailer);
   const trailer = h('input', { type: 'url', inputmode: 'url', value: oldTrailer, placeholder: 'https://www.youtube.com/watch?v=…', spellcheck: 'false' });
   const kids = h('input', { type: 'checkbox', id: `${uid}-k`, checked: !!meta.kids });
-  const age = h('select', null, [['', 'Не вказано'], ['0+', '0+'], ['6+', '6+'], ['12+', '12+'], ['16+', '16+'], ['18+', '18+']].map(([v, t]) => h('option', { value: v, text: t })));
-  age.value = meta.age_rating || '';
   const directors = h('input', { value: (meta.directors || []).join(', ') });
   const cast = h('input', { value: (meta.cast || []).join(', ') });
   const cancel = h('button', { type: 'button', class: 'btn btn-plain', text: 'Скасувати' });
@@ -349,7 +349,6 @@ async function editItem(li, it, sec, refreshDisk) {
     field(`${uid}-g`, 'Жанри, через кому', genres),
     field(`${uid}-d`, 'Опис', overview),
     field(`${uid}-tr`, 'Трейлер на YouTube', trailer, { hint: 'Посилання на відео. Порожнє поле прибирає трейлер.' }),
-    field(`${uid}-a`, 'Вік', age, { select: true }),
     field(`${uid}-dr`, 'Режисер, через кому', directors, { hint: 'До 5 імен.' }),
     field(`${uid}-c`, 'У ролях, через кому', cast, { hint: 'До 8 імен.' }),
     h('label', { class: 'switch', for: kids.id }, kids, h('span', { class: 'track', 'aria-hidden': 'true' }), h('span', { class: 'txt' }, h('b', { text: 'Для дітей' }))),
@@ -366,9 +365,7 @@ async function editItem(li, it, sec, refreshDisk) {
     };
     const tr = trailer.value.trim();
     if (tr !== oldTrailer) body.trailer_url = tr || null; // sent only when changed
-    // v2.2 fields, also only when changed (an older server refuses unknown keys)
     const names = (el, n) => el.value.split(',').map((x) => x.trim()).filter(Boolean).slice(0, n);
-    if ((age.value || null) !== (meta.age_rating || null)) body.age_rating = age.value || null;
     const dr = names(directors, 5), cs = names(cast, 8);
     if (dr.join('|') !== (meta.directors || []).join('|')) body.directors = dr;
     if (cs.join('|') !== (meta.cast || []).join('|')) body.cast = cs;
@@ -398,4 +395,132 @@ async function drawDisk(sec) {
       h('span', { class: 'd-lib', style: { width: `${pct.toFixed(1)}%`, background: s.library_bytes > cap ? 'var(--kalyna-text)' : null } })),
     h('div', { class: 'disk-lines' }, sum.lines.map((t) => h('p', { text: t })),
       h('p', { class: 'muted', text: `Фільмів і серіалів у бібліотеці: ${s.items ?? 0}.` })));
+}
+
+// ---------- proxy, TMDB & LAN ----------
+async function drawProxy(sec) {
+  const [s, tmdb] = await Promise.all([
+    api('/api/admin/proxy'),
+    api('/api/admin/tmdb').catch(() => ({ enabled: false, mode: null, masked: '' })),
+  ]);
+
+  const keyInput = h('input', {
+    id: 'adm-tmdb-key', type: 'password', autocomplete: 'off', spellcheck: 'false',
+    placeholder: 'Вставте TMDB API Read Access Token (v4) або API Key (v3)…',
+  });
+  const tmdbStatus = h('p', {
+    class: 'muted',
+    text: tmdb.enabled
+      ? `Підключено (${tmdb.mode || 'v4'} · ${tmdb.masked}). Оцінки, HD-фони, кадри й трейлери активні.`
+      : 'Не підключено. Безкоштовний ключ береться на themoviedb.org/settings/api — одразу з’являться оцінки на всіх картках, HD-фони, кадри та трейлери.',
+  });
+  const saveKeyBtn = h('button', { class: 'btn btn-main btn-sm', type: 'submit', text: 'Зберегти і перевірити' });
+  const clearKeyBtn = tmdb.enabled ? h('button', { class: 'btn btn-danger-quiet btn-sm', type: 'button', text: 'Вимкнути ключ' }) : null;
+  const tmdbForm = h('form', { class: 'adm-sub tmdb-card', novalidate: true },
+    h('h3', { text: 'TMDB API (оцінки, HD-фони, кадри, трейлери)' }),
+    tmdbStatus,
+    field('adm-tmdb-key', 'TMDB API ключ / токен', keyInput, { hint: 'Підтримуються обидва формати: v4 Read Access Token (eyJ…) і v3 API Key (32 символи).' }),
+    h('div', { class: 'adm-actions' }, saveKeyBtn, clearKeyBtn));
+  tmdbForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const val = keyInput.value.trim();
+    if (!val) { formError(tmdbForm, 'Вставте ключ TMDB.'); return; }
+    saveKeyBtn.disabled = true;
+    saveKeyBtn.textContent = 'Перевіряємо…';
+    try {
+      await api('/api/admin/tmdb', { method: 'PUT', body: { api_key: val } });
+      invalidateOnlineHome();
+      toast('TMDB підключено! Каталог оновлено.');
+      await drawProxy(sec);
+    } catch (e) {
+      saveKeyBtn.disabled = false;
+      saveKeyBtn.textContent = 'Зберегти і перевірити';
+      formError(tmdbForm, e.detail || 'Ключ TMDB не підійшов.');
+    }
+  });
+  clearKeyBtn?.addEventListener('click', async () => {
+    await api('/api/admin/tmdb', { method: 'PUT', body: { api_key: '' } }).catch(() => {});
+    invalidateOnlineHome();
+    toast('TMDB ключ прибрано');
+    await drawProxy(sec);
+  });
+
+  const refreshBtn = h('button', { class: 'btn btn-plain btn-sm', type: 'button', onclick: () => drawProxy(sec) }, icon('refresh'), 'Оновити статус');
+  if (!s.enabled) {
+    clear(sec).append(head(sec), tmdbForm, h('p', { class: 'muted', text: 'Проксі-пул вимкнений у конфігурації сервера (proxy_enabled = false).' }), refreshBtn);
+    return;
+  }
+  const harvestBtn = h('button', { class: 'btn btn-main btn-sm', type: 'button' }, icon('shield'), s.harvesting ? 'Йде збір проксі…' : 'Зібрати свіжі проксі зараз');
+  harvestBtn.disabled = !!s.harvesting;
+  harvestBtn.addEventListener('click', async () => {
+    harvestBtn.disabled = true;
+    try {
+      await api('/api/admin/proxy/harvest', { method: 'POST' });
+      toast('Запущено хвилю збору свіжих проксі');
+      setTimeout(() => drawProxy(sec).catch(() => {}), 1500);
+    } catch {
+      harvestBtn.disabled = false;
+      toast('Не вдалося запустити збір.');
+    }
+  });
+
+  const selftestOut = h('div', { class: 'muted', style: { marginTop: '10px' } });
+  const selftestBtn = h('button', { class: 'btn btn-plain btn-sm', type: 'button' }, icon('shield'), 'Перевірити захист IP');
+  selftestBtn.addEventListener('click', async () => {
+    selftestBtn.disabled = true;
+    selftestOut.textContent = 'Перевіряємо DNS, TCP, UDP, HTTP-downgrade та вихідний IP через проксі…';
+    try {
+      const r = await api('/api/admin/proxy/selftest', { method: 'POST' });
+      const parts = [
+        `DNS: ${r.dns_blocked ? 'OK' : 'FAIL'}`,
+        `gethostbyname: ${r.gethostbyname_blocked ? 'OK' : 'FAIL'}`,
+        `TCP: ${r.tcp_blocked ? 'OK' : 'FAIL'}`,
+        `UDP: ${r.udp_blocked ? 'OK' : 'FAIL'}`,
+        `HTTP-downgrade: ${r.http_downgrade_blocked ? 'OK' : 'FAIL'}`,
+        `HomeIPGuard: ${r.home_guard_armed ? 'OK' : 'очікує'}`,
+        r.live_proxy_ok
+          ? `Вихідний проксі: ${r.exit_ip} (${r.exit_country || '??'})${r.exit_differs_from_home ? ' ≠ домашній IP' : ''}`
+          : `Проксі-проба: ${r.live_error || 'пул порожній (fail-closed)'}`,
+      ];
+      selftestOut.textContent = (r.ok ? 'Захист підтверджено · ' : 'Увага · ') + parts.join(' · ');
+    } catch {
+      selftestOut.textContent = 'Не вдалося виконати перевірку.';
+    }
+    selftestBtn.disabled = false;
+  });
+
+  const ks = s.killswitch || {};
+  const ksText = ks.active
+    ? `АКТИВНИЙ (DNS+gethostbyname+TCP+UDP+CSP · self-test ${ks.self_test_ok ? 'OK' : 'FAIL'} · блоків: DNS=${ks.dns_blocks || 0}, TCP=${ks.socket_blocks || 0}, UDP=${ks.udp_blocks || 0}, HTTP=${ks.downgrade_blocks || 0}, IP=${ks.home_leak_blocks || 0})`
+    : 'вимкнено';
+  const stats = [
+    ['Kill-Switch (захист IP)', ksText],
+    ['Режим транспорту', 'FAIL-CLOSED · тільки HTTPS TLS 1.2+ · SOCKS4 вимкнено · без RU/BY/DE'],
+    ['Home IP Guard', s.home_guard_armed ? 'Активний (домашній IP/підмережа заблоковані в пулі)' : 'Ініціалізація…'],
+    ['Доступ до сервера', s.lan_only ? `Тільки домашній роутер (${(s.lan_cidrs || []).join(', ')})` : 'LAN + тунель'],
+    ['Адреса в мережі', s.host ? `http://${s.host}/` : location.origin],
+    ['Живих у базі / Elite TLS', `${s.alive_total ?? 0} / ${s.elite_tls ?? 0}`],
+    ['UA-пул (українські портали)', `${s.ua_pool ?? 0} (EU-резерв: ${s.eu_fallback_pool ?? 0})`],
+    ['Швидкий пул (відео HLS)', String(s.fast_pool ?? 0)],
+    ['Заблоковано honeypot', String(s.blacklisted_honeypots ?? 0)],
+    ['Запитів / трафік через проксі', `${s.total_requests ?? 0} · ${formatBytes(s.proxied_bytes || 0)}`],
+    ['Стан збирача', s.status_text || 'Очікування'],
+  ];
+
+  const tbl = (title, rows) => {
+    if (!rows?.length) return null;
+    return h('div', { class: 'px-sec' },
+      h('h3', { text: title }),
+      h('ul', { class: 'adm-list' }, rows.map((p) => h('li', { class: 'adm-item px-row' },
+        h('strong', { text: `${p.protocol}://${p.address}` }),
+        h('span', { class: 'muted', text: `${p.country} · ${p.ping_ms} мс · ${p.speed_kbs > 0 ? `${Math.round(p.speed_kbs)} КБ/с · ` : ''}оцінка ${p.score}${p.ok ? ` · ок: ${p.ok}` : ''}` })))));
+  };
+
+  clear(sec).append(head(sec),
+    tmdbForm,
+    h('div', { class: 'adm-actions', style: { marginTop: '16px' } }, harvestBtn, selftestBtn, refreshBtn),
+    selftestOut,
+    h('dl', { class: 'facts-dl', style: { marginTop: '16px' } }, stats.map(([k, v]) => h('div', null, h('dt', { text: k }), h('dd', { text: String(v) })))),
+    tbl('Найшвидші проксі для HLS-відео', s.top_fast),
+    tbl('Українські проксі (UA-пул)', s.top_ua));
 }

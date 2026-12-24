@@ -2,7 +2,7 @@
 // route transitions (SPEC-v2.3 2).
 import { applyOverride } from './discovery.js';
 import { storage, discover, setHandlers, hasToken, hasDevice, ApiError, getBase } from './api.js';
-import { getMe, peekMe, resetStore, getPrefs, getDiscoverHome } from './store.js';
+import { getMe, peekMe, resetStore, getPrefs, getDiscoverHome, getOnlineStatus } from './store.js';
 import { h, clear, icon, toast } from './dom.js';
 import { avatarEl } from './avatars.js';
 import { logoFull, logoMark } from './brand.js';
@@ -32,6 +32,7 @@ const views = {
   play: () => import('./views/player.js'),
   password: () => import('./views/password.js'),
   discover: () => import('./views/discover.js'),
+  online: () => import('./views/online.js'),
 };
 const NO_CHROME = new Set(['welcome', 'who', 'login', 'join', 'play', 'password']);
 
@@ -119,21 +120,28 @@ export function logoSlot({ height = 22, mark = false, animate = false, cls = '' 
 
 let tabState = { idx: -1, count: 5 };
 let lastDiscoverOn = false;
-function renderChrome(name, me, args = [], discoverOn = false, query = null) {
+let lastOnlineOn = false;
+function renderChrome(name, me, args = [], discoverOn = false, query = null, onlineOn = false) {
   const hidden = NO_CHROME.has(name) || (name === 'tv' && args.length > 0) || offline;
   top.hidden = hidden;
   tabs.hidden = hidden;
   document.body.classList.toggle('has-tabs', !hidden);
   if (hidden) return;
   lastDiscoverOn = discoverOn;
-  const place = placeOf(name, query);
+  lastOnlineOn = onlineOn;
+  const place = (name === 'online' && args[0] === 'downloads') ? 'account' : placeOf(name, query);
   const cur = (k) => (k === place ? 'page' : null);
   const user = me?.user;
   const tv = canSeeTv(user);
+  const isCartoons = name === 'catalog' && query?.get?.('type') === 'kids';
   const nav = [
-    ['home', '#/', 'Головна'], ['movies', '#/catalog?type=movie', 'Фільми'], ['series', '#/catalog?type=series', 'Серіали'],
-    ['list', '#/list', 'Мій список'], tv ? ['tv', '#/tv', 'ТБ'] : null,
-  ].filter(Boolean).map(([k, href, label]) => h('a', { href, 'aria-current': cur(k), text: label }));
+    ['home', '#/', 'Головна'],
+    ['movies', '#/catalog?type=movie', 'Фільми'],
+    ['series', '#/catalog?type=series', 'Серіали'],
+    ['cartoons', '#/catalog?type=kids', 'Мультфільми'],
+    ['list', '#/list', 'Мій список'],
+    tv ? ['tv', '#/tv', 'ТБ'] : null,
+  ].filter(Boolean).map(([k, href, label]) => h('a', { href, 'aria-current': (k === 'cartoons' ? (isCartoons ? 'page' : null) : cur(k)), text: label }));
   const meBtn = user ? h('button', { class: 'me', type: 'button', 'aria-haspopup': 'dialog', 'aria-current': cur('account'), title: `Акаунт: ${user.name}` },
     avatarEl(user.avatar), h('span', { class: 'vh', text: `Акаунт: ${user.name}` })) : null;
   meBtn?.addEventListener('click', () => accountMenu(user, meBtn));
@@ -174,6 +182,7 @@ function accountMenu(user, anchor) {
     content: [
       h('div', { class: 'menu-head' }, avatarEl(user.avatar), h('b', { text: user.name })),
       h('a', { class: 'menu-item', href: '#/me' }, icon('gear'), h('span', { text: 'Мій акаунт' })),
+      lastOnlineOn ? h('a', { class: 'menu-item', href: '#/online/downloads' }, icon('download'), h('span', { text: 'Завантаження' })) : null,
       h('a', { class: 'menu-item', href: '#/history' }, icon('history'), h('span', { text: 'Переглянуте' })),
       h('a', { class: 'menu-item', href: '#/requests' }, icon('ask'), h('span', { text: 'Попросити фільм' })),
       lastDiscoverOn ? h('a', { class: 'menu-item', href: '#/discover' }, icon('compass'), h('span', { text: 'Фільми поза FILMIX' })) : null,
@@ -199,7 +208,7 @@ export function enterHome(avEl) {
 
 // The tapped poster morphs into the title page poster (and back, when the title page goes back).
 view.addEventListener('click', (ev) => {
-  const a = ev.target.closest?.('a.item[href^="#/title/"]');
+  const a = ev.target.closest?.('a.item[href^="#/title/"], a.item[href^="#/online/"]');
   if (!a || ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
   const href = a.getAttribute('href');
   const same = [...view.querySelectorAll('a.item')].filter((x) => x.getAttribute('href') === href);
@@ -264,9 +273,15 @@ export async function route() {
     if (r.name === 'tv' && !canSeeTv(me?.user)) { go('#/', { replace: true }); return; }
     getPrefs().then((p) => { if (p?.text_size) applyTextSize(p.text_size); }).catch(() => {});
   }
-  const discoverOn = hasToken() && r.name !== 'password' && !ENTRY_ROUTES.has(r.name) ? !!(await getDiscoverHome()) : false;
+  const needFeat = hasToken() && r.name !== 'password' && !ENTRY_ROUTES.has(r.name);
+  const [discRows, onlineSt] = needFeat
+    ? await Promise.all([getDiscoverHome(), getOnlineStatus()])
+    : [null, null];
+  const discoverOn = !!discRows;
+  const onlineOn = !!onlineSt;
   if (seq !== renderSeq) return;
   if (r.name === 'discover' && !discoverOn) { go('#/', { replace: true }); return; }
+  if (r.name === 'online' && !onlineOn) { go('#/', { replace: true }); return; }
   const name = views[r.name] ? r.name : 'home';
   let mod;
   try { mod = await (views[r.name] || views.home)(); } catch (e) { console.error(e); }
@@ -285,10 +300,10 @@ export async function route() {
   let renderP = null, restored = false;
   const update = async () => {
     if (cleanup) { try { cleanup(); } catch { /* ignore */ } cleanup = null; }
-    renderChrome(name, me, r.args, discoverOn, r.query);
+    renderChrome(name, me, r.args, discoverOn, r.query, onlineOn);
     document.body.dataset.route = name;
     // the header lies transparent over a full-bleed picture (Головна's hero, the title backdrop)
-    document.body.classList.toggle('over', name === 'home' || name === 'title');
+    document.body.classList.toggle('over', name === 'home' || name === 'title' || (name === 'online' && r.args.length >= 2));
     clear(view);
     window.scrollTo({ top: 0, behavior: 'instant' });
     renderP = mod ? Promise.resolve().then(() => mod.render(view, { ...r, me })) : Promise.reject(new Error('module'));

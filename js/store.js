@@ -7,6 +7,9 @@ export function resetStore() {
   for (const k of Object.keys(cache)) cache[k] = null;
   cache.discover = undefined;
   cache.discoverKnown = false;
+  cache.online = undefined;
+  cache.onlineKnown = false;
+  cache.onlineHome = null;
 }
 
 // The temporary password typed at login, kept in memory only, so the set-new-password screen
@@ -89,6 +92,36 @@ export async function getDiscoverHome() {
   return cache.discover ? cache.discover.rows : null;
 }
 export const discoverKnownOn = () => !!cache.discover;
+
+/** Online proxied Ukrainian cinema availability (cached once per session). */
+export async function getOnlineStatus(force = false) {
+  if (!force && cache.onlineKnown) return cache.online;
+  try {
+    const r = await api('/api/online/status', { quiet: true });
+    cache.online = r?.enabled ? r : null;
+    cache.onlineKnown = true;
+  } catch (e) {
+    if (e.status === 404 || e.status === 403) {
+      cache.online = null;
+      cache.onlineKnown = true;
+    }
+    return null;
+  }
+  return cache.online;
+}
+export const onlineKnownOn = () => !!cache.online;
+
+/** Cached unified online home payload (hero + unified rows). */
+export async function getOnlineHome(force = false) {
+  if (!force && cache.onlineHome && Date.now() - cache.onlineHome.at < 5 * 60_000) {
+    return cache.onlineHome.data;
+  }
+  await mediaToken().catch(() => null);
+  const data = await api('/api/online/home', { quiet: true });
+  cache.onlineHome = { at: Date.now(), data };
+  return data;
+}
+export function invalidateOnlineHome() { cache.onlineHome = null; }
 
 export async function getPrefs() {
   if (!cache.prefs) {

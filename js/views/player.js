@@ -55,6 +55,7 @@ const P_ICONS = {
   close: ['M6 6l12 12M18 6 6 18'],
   check: ['m5 12.5 4.5 4.5L19 7.5'],
   alert: ['M12 4.2 2.9 19.5h18.2z', 'M12 10v4.2', '!M12 17.9a1.1 1.1 0 1 0 0-2.2 1.1 1.1 0 0 0 0 2.2z'],
+  hd: ['M3.5 6.5h17v11h-17z', 'M7.5 9.5v5M11 9.5v5M7.5 12h3.5M14 9.5h1.5a2 2 0 0 1 0 5H14z'],
 };
 
 function pIcon(name, cls = 'ico') {
@@ -96,6 +97,12 @@ class Player {
   constructor(root, itemId, epId, fromStart) {
     this.root = root;
     this.itemId = itemId;
+    this.isOnline = itemId === 'online';
+    this.online = null;
+    this.nextOnline = null;
+    this.prevOnline = null;
+    this.qualityLocked = -1;
+    this.qualityApplied = false;
     this.epId = epId;
     this.fromStart = fromStart;
     this.hls = null;
@@ -158,6 +165,9 @@ class Player {
     this.volEl = h('input', { type: 'range', class: 'pl-vol', min: '0', max: '1', step: '0.05', 'aria-label': 'Гучність', value: String(vol.muted ? 0 : vol.volume) });
     this.timeEl = h('span', { class: 'pl-time', 'aria-hidden': 'true', text: '0:00 / 0:00' });
     this.epsBtn = this.btn('pl-eps', 'eps', 'Серії', { word: 'Серії', attrs: { 'aria-haspopup': 'dialog', hidden: true } });
+    this.qualityWord = h('span', { class: 'pl-speed-n', 'aria-hidden': 'true', text: 'Авто' });
+    this.qualityBtn = h('button', { type: 'button', class: 'pl-btn pl-qual', 'aria-haspopup': 'dialog', 'aria-label': 'Якість відео', 'data-tip': 'Якість', hidden: true },
+      h('span', { class: 'pl-ico' }, pIcon('hd')), this.qualityWord);
     this.audioBtn = this.btn('pl-audio', 'audio', 'Озвучення', { word: 'Озвучення', attrs: { 'aria-haspopup': 'dialog', hidden: true } });
     this.subBtn = this.btn('pl-sub', 'subs', 'Субтитри', { word: 'Субтитри', attrs: { 'aria-haspopup': 'dialog' } });
     this.speedWord = h('span', { class: 'pl-speed-n', 'aria-hidden': 'true', text: speedShort(this.speed) });
@@ -202,7 +212,7 @@ class Player {
         h('span', { class: 'pl-volgrp pl-desk' }, this.muteBtn, this.volEl),
         this.timeEl,
         h('span', { class: 'pl-spacer' }),
-        this.epsBtn, this.audioBtn, this.subBtn, this.speedBtn, this.pipBtn, this.helpBtn, this.fsBtn));
+        this.epsBtn, this.qualityBtn, this.audioBtn, this.subBtn, this.speedBtn, this.pipBtn, this.helpBtn, this.fsBtn));
 
     this.el = h('div', { class: 'player paused controls-on', tabindex: '-1' },
       v, this.tap, this.spinner, this.rippleL, this.rippleR, this.flash, this.scrub,
@@ -233,6 +243,29 @@ class Player {
   // ---------- lifecycle ----------
   async init() {
     this.wire();
+    if (this.isOnline) {
+      let payload = null;
+      try { payload = JSON.parse(sessionStorage.getItem('fx_online_play') || 'null'); } catch { payload = null; }
+      if (!payload || !Array.isArray(payload.voices) || !payload.voices.length) {
+        this.fail('Потік не обрано. Відкрийте фільм і натисніть «Дивитися».', false);
+        return;
+      }
+      try {
+        const [prefs, Hls] = await Promise.all([getPrefs(), loadHls(), mediaToken()]);
+        if (this.destroyed) return;
+        this.prefs = { ...(prefs || {}) };
+        if (payload.wantQuality && payload.wantQuality !== 'auto') this.prefs.quality = payload.wantQuality;
+        this.Hls = Hls;
+        this.online = payload;
+        this.item = { id: 'online', type: payload.type || 'movie', title: payload.title, poster: payload.poster, backdrop: payload.backdrop, genres: [] };
+        await this.loadOnline(payload.voiceIdx || 0, payload.seasonIdx || 0, payload.epIdx || 0, 0);
+      } catch (e) {
+        if (this.destroyed) return;
+        if (e.status === 401 || e.status === 0) return;
+        this.fail('Не вдалося запустити відеопотік.');
+      }
+      return;
+    }
     try {
       const [item, prefs, Hls] = await Promise.all([
         api(`/api/items/${encodeURIComponent(this.itemId)}`),
@@ -281,7 +314,153 @@ class Player {
 
   teardownSource() {
     if (this.hls) { try { this.hls.destroy(); } catch { /* ignore */ } this.hls = null; }
+    for (const tr of [...this.video.querySelectorAll('track')]) tr.remove();
     try { this.video.removeAttribute('src'); this.video.load(); } catch { /* ignore */ }
+  }
+
+  /** Load an online proxied Ukrainian HLS stream (movie or series episode). */
+  async loadOnline(voiceIdx = 0, seasonIdx = 0, epIdx = 0, startAt = 0) {
+    const o = this.online;
+    if (!o) return;
+    const voices = o.voices || [];
+    const vIdx = Math.max(0, Math.min(voiceIdx, voices.length - 1));
+    const voice = voices[vIdx];
+    o.voiceIdx = vIdx;
+
+    let streamUrl = voice?.hls_url || null;
+    let subs = voice?.subtitles || [];
+    let epLabel = '';
+    this.nextOnline = null;
+    this.prevOnline = null;
+    this.ep = null;
+    this.epId = null;
+
+    if (voice?.seasons?.length) {
+      const sIdx = Math.max(0, Math.min(seasonIdx, voice.seasons.length - 1));
+      const season = voice.seasons[sIdx];
+      const eps = season?.episodes || [];
+      const eIdx = Math.max(0, Math.min(epIdx, eps.length - 1));
+      const ep = eps[eIdx];
+      o.seasonIdx = sIdx;
+      o.epIdx = eIdx;
+      if (!ep) { this.fail('Серію не знайдено.'); return; }
+      singleSeason = voice.seasons.length <= 1;
+      this.ep = ep;
+      this.epId = ep.id || `s${ep.season}e${ep.episode}`;
+      const totalEps = voice.seasons.reduce((acc, s) => acc + (s.episodes?.length || 0), 0);
+      this.epsBtn.hidden = totalEps < 2;
+
+      if (!ep.hls_url && ep.resolve_page) {
+        this.spin(true);
+        try {
+          const r = await api(`/api/online/uafix-episode/${encodeURIComponent(ep.resolve_page)}`);
+          if (this.destroyed) return;
+          const picked = (r.voices || [])[0];
+          if (picked?.hls_url) {
+            ep.hls_url = picked.hls_url;
+            ep.stream_token = picked.stream_token;
+            ep.subtitles = picked.subtitles || [];
+          }
+        } catch {
+          this.fail('Не вдалося отримати потік серії.');
+          return;
+        }
+      }
+      streamUrl = ep.hls_url;
+      subs = ep.subtitles || [];
+      epLabel = `${voice.seasons.length > 1 ? `Сезон ${ep.season}, ` : ''}${ep.title || `Серія ${ep.episode}`}`;
+      if (eIdx + 1 < eps.length) this.nextOnline = { voiceIdx: vIdx, seasonIdx: sIdx, epIdx: eIdx + 1, ep: eps[eIdx + 1] };
+      else if (sIdx + 1 < voice.seasons.length && voice.seasons[sIdx + 1]?.episodes?.length) {
+        this.nextOnline = { voiceIdx: vIdx, seasonIdx: sIdx + 1, epIdx: 0, ep: voice.seasons[sIdx + 1].episodes[0] };
+      }
+      if (eIdx > 0) this.prevOnline = { voiceIdx: vIdx, seasonIdx: sIdx, epIdx: eIdx - 1, ep: eps[eIdx - 1] };
+      else if (sIdx > 0 && voice.seasons[sIdx - 1]?.episodes?.length) {
+        const pe = voice.seasons[sIdx - 1].episodes;
+        this.prevOnline = { voiceIdx: vIdx, seasonIdx: sIdx - 1, epIdx: pe.length - 1, ep: pe[pe.length - 1] };
+      }
+    } else {
+      this.epsBtn.hidden = true;
+    }
+
+    if (!streamUrl) { this.fail('Потік недоступний для цієї озвучки.'); return; }
+    try { sessionStorage.setItem('fx_online_play', JSON.stringify(o)); } catch { /* ignore */ }
+
+    this.nextEp = this.nextOnline ? { season: this.nextOnline.ep.season, episode: this.nextOnline.ep.episode, title: this.nextOnline.ep.title } : null;
+    this.prevEp = this.prevOnline ? { season: this.prevOnline.ep.season, episode: this.prevOnline.ep.episode, title: this.prevOnline.ep.title } : null;
+    this.hideNextCard();
+    this.drawNextCard();
+    this.hideOverlay();
+    if (this.menuOpen === 'eps') this.closeMenu(false);
+    clearInterval(this.countT);
+    this.netRetries = 0;
+    this.mediaRecoveries = 0;
+    this.qualityApplied = false;
+    this.tracksApplied = { audio: false, sub: false };
+    this.startAt = startAt;
+
+    const subTitle = [epLabel, voice?.name].filter(Boolean).join(' · ');
+    put(clear(this.titleEl), h('span', { class: 'pl-title-main', text: o.title }), subTitle ? h('span', { class: 'pl-title-ep', text: subTitle }) : null);
+    document.title = `${o.title}${epLabel ? ` — ${epLabel}` : ''} | FILMIX`;
+
+    await mediaToken().catch(() => null);
+    if (this.destroyed) return;
+    this.setMediaSession();
+    const src = mediaUrl(streamUrl);
+    this.teardownSource();
+    this.spin(true);
+    this.drawSeek(startAt);
+
+    for (const s of subs) {
+      const subUrl = mediaUrl(s.url);
+      if (!subUrl) continue;
+      this.video.append(h('track', { kind: 'subtitles', srclang: s.lang || 'uk', label: s.name || 'Українські', src: subUrl }));
+    }
+
+    const v = this.video;
+    const Hls = this.Hls;
+    if (Hls && Hls.isSupported()) {
+      const hls = this.hls = new Hls({
+        startPosition: startAt > 0 ? startAt : -1,
+        startLevel: -1,
+        abrEwmaDefaultEstimate: 8_000_000,
+        capLevelToPlayerSize: false,
+        maxBufferLength: 35,
+        maxMaxBufferLength: 60,
+        backBufferLength: 25,
+        enableWorker: true,
+        lowLatencyMode: false,
+        manifestLoadingTimeOut: 22000,
+        levelLoadingTimeOut: 22000,
+        fragLoadingTimeOut: 26000,
+        manifestLoadingMaxRetry: 4,
+        levelLoadingMaxRetry: 5,
+        fragLoadingMaxRetry: 8,
+        renderTextTracksNatively: true,
+      });
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        this.applySavedQuality();
+        this.refreshQualityButton();
+        this.refreshTrackButtons();
+        this.tryPlay();
+      });
+      hls.on(Hls.Events.LEVEL_SWITCHED, () => this.refreshQualityButton());
+      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => this.refreshTrackButtons());
+      hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => this.refreshTrackButtons());
+      hls.on(Hls.Events.FRAG_LOADED, () => { this.netRetries = 0; });
+      hls.on(Hls.Events.ERROR, (_, data) => this.onHlsError(data));
+      hls.attachMedia(v);
+      hls.loadSource(src);
+    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.src = src;
+      v.addEventListener('loadedmetadata', () => {
+        if (startAt > 0) { try { v.currentTime = startAt; } catch { /* ignore */ } }
+        this.refreshTrackButtons();
+        this.tryPlay();
+      }, { once: true });
+    } else {
+      this.fail('Цей браузер не підтримує HLS.', false);
+    }
+    this.refreshTrackButtons();
   }
 
   /** Load the movie or one episode into the same <video>. */
@@ -310,6 +489,7 @@ class Player {
     clearInterval(this.countT);
     this.netRetries = 0;
     this.mediaRecoveries = 0;
+    this.qualityApplied = false;
     this.tracksApplied = { audio: false, sub: false };
     this.lastSavedPos = -1;
 
@@ -353,7 +533,8 @@ class Player {
         // hls.js chooses these itself while it builds its track lists (see tracks.js).
         ...hlsPreferences(this.media?.audio || [], shownSubs(this.media?.subtitles), this.prefs),
       });
-      hls.on(Hls.Events.MANIFEST_PARSED, () => { this.applyDefaultTracks(); this.tryPlay(); });
+      hls.on(Hls.Events.MANIFEST_PARSED, () => { this.applySavedQuality(); this.refreshQualityButton(); this.applyDefaultTracks(); this.tryPlay(); });
+      hls.on(Hls.Events.LEVEL_SWITCHED, () => this.refreshQualityButton());
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => { this.applyDefaultTracks(); this.refreshTrackButtons(); });
       hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => { this.applyDefaultTracks(); this.refreshTrackButtons(); });
       hls.on(Hls.Events.FRAG_LOADED, () => { this.netRetries = 0; });
@@ -408,8 +589,6 @@ class Player {
       this.on(v.textTracks, 'change', () => this.liftCues());
     }
     this.on(window, 'resize', () => this.liftCues());
-    // The next-episode card sits on the real bar height (seek bar top to the bottom edge), which
-    // changes with the row wrapping, «Великий текст» and the safe area (review Minor 9).
     if (typeof ResizeObserver === 'function') {
       const ro = new ResizeObserver(() => {
         this.el.style.setProperty('--pl-bar-h', `${this.bottomBar.offsetHeight - this.seekEl.offsetTop}px`);
@@ -438,6 +617,7 @@ class Player {
       v.muted = x === 0;
       this.poke();
     });
+    this.on(this.qualityBtn, 'click', () => this.openMenu('quality'));
     this.on(this.audioBtn, 'click', () => this.openMenu('audio'));
     this.on(this.subBtn, 'click', () => this.openMenu('sub'));
     this.on(this.speedBtn, 'click', () => this.openMenu('speed'));
@@ -454,14 +634,12 @@ class Player {
     this.on(this.tap, 'pointerup', (ev) => this.onTapUp(ev));
     this.on(this.tap, 'click', () => this.onMouseClick());
     this.on(this.tap, 'dblclick', (ev) => { if (this.lastPointer === 'mouse') { ev.preventDefault(); this.toggleFs(); } });
-    // The bars are pointer-events: none, so «over a bar» comes from their boxes (second review, minor 2).
     this.on(this.el, 'pointermove', (ev) => {
       if (ev.pointerType !== 'mouse') return;
       this.hoverBar = overBars(ev.clientY, this.topBar.getBoundingClientRect(), this.bottomBar.getBoundingClientRect());
       this.poke();
     });
     this.on(this.el, 'pointerleave', (ev) => { if (ev.pointerType === 'mouse') { this.hoverBar = false; this.poke(); } });
-    // Not when the player itself takes focus: hideControls() parks focus there (review M-2).
     this.on(this.el, 'focusin', (ev) => { if (focusinPokes(ev.target, this.el)) this.poke(); });
 
     this.wireSeek();
@@ -750,12 +928,26 @@ class Player {
   /** `auto`: started by the countdown (counts toward the kids limit); anything else is a choice. */
   async playNext({ auto = false } = {}) {
     clearInterval(this.countT);
+    if (this.isOnline) {
+      if (!this.nextOnline) return;
+      this.autoRun = auto ? this.autoRun + 1 : 0;
+      const nx = this.nextOnline;
+      await this.loadOnline(nx.voiceIdx, nx.seasonIdx, nx.epIdx, 0);
+      return;
+    }
     if (!this.nextEp) return;
     await this.playEpisode(this.nextEp, true, { auto });
   }
 
   /** Load another episode into the same <video> (fullscreen survives); the URL follows. */
   async playEpisode(ep, fromStart, { auto = false } = {}) {
+    if (this.isOnline) {
+      if (this.prevOnline && ep === this.prevEp) {
+        const pr = this.prevOnline;
+        await this.loadOnline(pr.voiceIdx, pr.seasonIdx, pr.epIdx, 0);
+      }
+      return;
+    }
     if (!ep) return;
     this.autoRun = auto ? this.autoRun + 1 : 0;
     this.saveProgress('switch');
@@ -766,14 +958,16 @@ class Player {
   back() {
     this.saveProgress('back');
     if (this.isFs()) this.exitFs();
-    const fallback = `#/title/${encodeURIComponent(this.itemId)}`;
+    const fallback = this.isOnline && this.online?.provider && this.online?.itemPath
+      ? `#/online/${encodeURIComponent(this.online.provider)}/${encodeURIComponent(this.online.itemPath)}`
+      : `#/title/${encodeURIComponent(this.itemId)}`;
     if (canGoBack()) history.back();
     else go(fallback, { replace: true });
   }
 
   // ---------- progress ----------
   saveProgress(reason, keepalive = false) {
-    if (this.destroyed || !this.item || !this.media) return;
+    if (this.isOnline || this.destroyed || !this.item || !this.media) return;
     const pos = this.video.currentTime || 0;
     const dur = this.duration();
     if (!dur || pos < 1) return;
@@ -794,8 +988,75 @@ class Player {
       .catch(() => {});
   }
 
-  // ---------- tracks ----------
+  // ---------- quality & tracks ----------
+  qualityOfLevel(lvl) {
+    const w = lvl?.width || 0, ht = lvl?.height || 0, bw = lvl?.bitrate || 0;
+    if (w >= 3800 || ht >= 2000) return { q: 2160, label: '4K' };
+    if (w >= 1800 || ht >= 1000) return { q: 1080, label: '1080p' };
+    if (w >= 1200 || ht >= 680) return { q: 720, label: '720p' };
+    if (w >= 800 || ht >= 440) return { q: 480, label: '480p' };
+    if (w >= 600 || ht >= 320) return { q: 360, label: '360p' };
+    const q = ht || Math.round(bw / 1000) || 0;
+    return { q, label: ht ? `${ht}p` : `${Math.max(1, Math.round(bw / 1000))}k` };
+  }
+
+  qualityLevels() {
+    const levels = this.hls?.levels || [];
+    const byQ = new Map();
+    levels.forEach((lvl, i) => {
+      const info = this.qualityOfLevel(lvl);
+      const prev = byQ.get(info.q);
+      if (!prev || (lvl.bitrate || 0) > prev.bw) {
+        const mbps = lvl.bitrate ? `${(lvl.bitrate / 1e6).toFixed(1).replace('.', ',')} Мбіт/с` : '';
+        byQ.set(info.q, { i, q: info.q, label: info.label, bw: lvl.bitrate || 0, detail: mbps });
+      }
+    });
+    return [...byQ.values()].sort((a, b) => b.q - a.q);
+  }
+
+  applySavedQuality() {
+    if (this.qualityApplied || !this.hls) return;
+    this.qualityApplied = true;
+    const pref = String(this.prefs?.quality || 'auto');
+    if (pref === 'auto' || !/^\d+$/.test(pref)) {
+      this.qualityLocked = -1;
+      this.hls.currentLevel = -1;
+      return;
+    }
+    const want = Number(pref);
+    const lvls = this.qualityLevels();
+    if (!lvls.length) return;
+    const best = lvls.reduce((a, b) => (Math.abs(b.q - want) < Math.abs(a.q - want) ? b : a), lvls[0]);
+    this.qualityLocked = best.i;
+    this.hls.currentLevel = best.i;
+  }
+
+  setQuality(lvlIdx, prefStr) {
+    if (!this.hls) return;
+    this.qualityLocked = lvlIdx;
+    this.hls.currentLevel = lvlIdx;
+    if (prefStr) savePrefs({ quality: prefStr }).then((p) => { this.prefs = p; }).catch(() => {});
+    this.refreshQualityButton();
+  }
+
+  refreshQualityButton() {
+    const lvls = this.qualityLevels();
+    this.qualityBtn.hidden = lvls.length < 1;
+    if (this.qualityBtn.hidden) return;
+    const hls = this.hls;
+    const curIdx = hls && hls.currentLevel >= 0 ? hls.currentLevel : (hls?.loadLevel ?? -1);
+    const activeLvl = curIdx >= 0 && hls?.levels?.[curIdx] ? this.qualityOfLevel(hls.levels[curIdx]).label : '';
+    const auto = !hls || hls.autoLevelEnabled;
+    this.qualityBtn.classList.toggle('on', !auto);
+    this.qualityWord.textContent = auto ? (activeLvl || 'Авто') : (activeLvl || 'Якість');
+    this.qualityBtn.setAttribute('aria-label', `Якість: ${auto ? `Авто (${activeLvl || 'найкраща'})` : activeLvl}`);
+    if (this.menuOpen === 'quality') this.openMenu('quality', true);
+  }
+
   audioTracks() {
+    if (this.isOnline && this.online?.voices?.length > 1) {
+      return this.online.voices.map((v, i) => ({ i, lang: 'uk', name: v.name || `Озвучка ${i + 1}`, default: i === 0 }));
+    }
     const v = this.video;
     if (this.hls) return (this.hls.audioTracks || []).map((t, i) => ({ i, lang: t.lang, name: t.name, default: !!t.default }));
     const at = v.audioTracks;
@@ -804,6 +1065,7 @@ class Player {
   }
 
   currentAudio() {
+    if (this.isOnline && this.online?.voices?.length > 1) return this.online.voiceIdx || 0;
     if (this.hls) return this.hls.audioTrack;
     const at = this.video.audioTracks;
     if (!at) return -1;
@@ -812,6 +1074,12 @@ class Player {
   }
 
   setAudio(i) {
+    if (this.isOnline && this.online?.voices?.length > 1) {
+      if (i === (this.online.voiceIdx || 0)) return;
+      const at = this.video.currentTime || 0;
+      this.loadOnline(i, this.online.seasonIdx || 0, this.online.epIdx || 0, at);
+      return;
+    }
     if (this.hls) { this.hls.audioTrack = i; return; }
     const at = this.video.audioTracks;
     if (!at) return;
@@ -825,17 +1093,23 @@ class Player {
   }
 
   subTracks() {
+    if (this.isOnline) return this.nativeSubs().map((t, i) => ({ i, lang: t.language || 'uk', name: t.label || 'Українські' }));
     // only uk and en subtitle tracks are offered (SPEC-v2 4); `i` stays the engine's own index
     if (this.hls) return (this.hls.subtitleTracks || []).map((t, i) => ({ i, lang: t.lang, name: t.name, forced: !!t.forced })).filter((t) => isShownSubLang(t.lang));
     return this.nativeSubs().map((t, i) => ({ i, lang: t.language, name: t.label }));
   }
 
   currentSub() {
+    if (this.isOnline) return this.nativeSubs().findIndex((t) => t.mode === 'showing');
     if (this.hls) return this.hls.subtitleDisplay === false ? -1 : this.hls.subtitleTrack;
     return this.nativeSubs().findIndex((t) => t.mode === 'showing');
   }
 
   setSub(i) {
+    if (this.isOnline) {
+      this.nativeSubs().forEach((t, k) => { t.mode = k === i ? 'showing' : 'disabled'; });
+      return;
+    }
     if (this.hls) {
       this.hls.subtitleTrack = i;
       this.hls.subtitleDisplay = i >= 0;
@@ -884,7 +1158,7 @@ class Player {
 
   // ---------- menus (audio, subtitles + look, speed, episodes, keys) ----------
   menuTrigger(kind) {
-    return { audio: this.audioBtn, sub: this.subBtn, speed: this.speedBtn, eps: this.epsBtn, keys: this.helpBtn }[kind];
+    return { quality: this.qualityBtn, audio: this.audioBtn, sub: this.subBtn, speed: this.speedBtn, eps: this.epsBtn, keys: this.helpBtn }[kind];
   }
 
   /** One list of choices; `pick(o)` runs on a tap. */
@@ -911,6 +1185,16 @@ class Player {
   }
 
   menuBody(kind) {
+    if (kind === 'quality') {
+      const lvls = this.qualityLevels();
+      const auto = !this.hls || this.hls.autoLevelEnabled;
+      const curLvl = this.hls ? this.hls.currentLevel : -1;
+      const opts = [
+        { i: -1, pref: 'auto', label: 'Авто (найкраща)', on: auto },
+        ...lvls.map((l) => ({ i: l.i, pref: String(l.q), label: `${l.label}${l.detail ? ` · ${l.detail}` : ''}`, on: !auto && curLvl === l.i })),
+      ];
+      return [this.choiceList('Якість відео', opts, (o) => { this.setQuality(o.i, o.pref); this.closeMenu(); })];
+    }
     if (kind === 'audio') {
       const cur = this.currentAudio();
       return [this.choiceList('Озвучення', this.audioTracks().map((t) => ({ i: t.i, lang: t.lang, label: this.trackName(t, 'audio'), on: t.i === cur })), (o) => this.pickTrack('audio', o))];
@@ -937,6 +1221,34 @@ class Player {
   }
 
   episodesBody() {
+    if (this.isOnline && this.online) {
+      const vIdx = this.online.voiceIdx || 0;
+      const voice = this.online.voices[vIdx];
+      const seasons = voice?.seasons || [];
+      let sIdx = Math.min(this.online.seasonIdx || 0, Math.max(0, seasons.length - 1));
+      const list = h('ol', { class: 'pl-eps' });
+      const tabs = seasons.length > 1 ? h('div', { class: 'pl-seasons', role: 'group', 'aria-label': 'Сезони' }) : null;
+      const draw = () => {
+        if (tabs) tabs.replaceChildren(...seasons.map((s, si) => h('button', {
+          type: 'button', class: 'pl-seg-btn', 'aria-pressed': String(si === sIdx), text: s.title || `Сезон ${s.season}`,
+          onclick: () => { sIdx = si; draw(); list.querySelector('button')?.focus(); },
+        })));
+        const curS = seasons[sIdx] || { episodes: [] };
+        list.replaceChildren(...(curS.episodes || []).map((ep, ei) => {
+          const isCur = sIdx === (this.online.seasonIdx || 0) && ei === (this.online.epIdx || 0);
+          return h('li', null, h('button', {
+            type: 'button', class: `pl-ep${isCur ? ' current' : ''}`, 'aria-current': isCur ? 'true' : null,
+            onclick: () => { this.closeMenu(false); if (!isCur) this.loadOnline(vIdx, sIdx, ei, 0); },
+          },
+          h('span', { class: 'pl-ep-still no-still' }, h('span', { class: 'pl-ep-big', 'aria-hidden': 'true', text: String(ep.episode) })),
+          h('span', { class: 'pl-ep-text' },
+            h('span', { class: 'pl-ep-t' }, h('span', { class: 'pl-ep-n', text: `${ep.episode}.` }), ' ', ep.title || `Серія ${ep.episode}`),
+            h('span', { class: 'pl-ep-m' }, isCur ? h('span', { class: 'pl-ep-here', text: 'Ви тут' }) : h('span', { text: voice.name || '' })))));
+        }));
+      };
+      draw();
+      return h('div', { class: 'pl-eps-wrap' }, tabs, list);
+    }
     const groups = episodeRows(this.item.episodes || [], this.item.progress || [], this.epId, singleSeason);
     let season = (groups.find((g) => g.eps.some((e) => e.current)) || groups[0])?.season;
     const list = h('ol', { class: 'pl-eps' });
@@ -976,7 +1288,7 @@ class Player {
 
   openMenu(kind, redraw = false) {
     if (this.menuOpen === kind && !redraw) { this.closeMenu(); return; }
-    const titles = { audio: 'Озвучення', sub: 'Субтитри', speed: 'Швидкість', eps: 'Серії', keys: 'Клавіші керування' };
+    const titles = { quality: 'Якість відео', audio: 'Озвучення', sub: 'Субтитри', speed: 'Швидкість', eps: 'Серії', keys: 'Клавіші керування' };
     for (const k of Object.keys(titles)) this.menuTrigger(k)?.setAttribute('aria-expanded', String(k === kind));
     this.menuOpen = kind;
     const head = h('div', { class: 'pl-menu-head' },
@@ -1019,16 +1331,16 @@ class Player {
   pickTrack(kind, o) {
     if (kind === 'audio') {
       this.setAudio(o.i);
-      savePrefs({ audio_lang: o.lang || 'und' }).then((p) => { this.prefs = p; }).catch(() => { /* offline: the track still plays */ });
+      if (!this.isOnline) savePrefs({ audio_lang: o.lang || 'und' }).then((p) => { this.prefs = p; }).catch(() => {});
       // Same rule as the default choice: non-Ukrainian audio brings Ukrainian subtitles when they are off.
-      if (this.currentSub() < 0) {
+      if (!this.isOnline && this.currentSub() < 0) {
         const subs = this.subTracks();
         const c = chooseDefaultTracks([{ lang: o.lang }], subs, { sub_lang: 'off' });
         if (c.sub >= 0) this.setSub(subs[c.sub].i);
       }
     } else {
       this.setSub(o.i);
-      savePrefs({ sub_lang: o.i < 0 ? 'off' : (o.lang || 'und') }).then((p) => { this.prefs = p; }).catch(() => { /* offline: the track still shows */ });
+      if (!this.isOnline) savePrefs({ sub_lang: o.i < 0 ? 'off' : (o.lang || 'und') }).then((p) => { this.prefs = p; }).catch(() => {});
     }
     this.closeMenu();
     this.refreshTrackButtons();
@@ -1164,9 +1476,8 @@ class Player {
     };
   }
 
-  /** A control in the top or bottom bar has keyboard focus (:focus-visible). */
   keyboardInBars() {
-    try { return !!this.el.querySelector('.pl-top :focus-visible, .pl-bottom :focus-visible'); } catch { return false; } // no :focus-visible support
+    try { return !!this.el.querySelector('.pl-top :focus-visible, .pl-bottom :focus-visible'); } catch { return false; }
   }
 
   showControls() {
@@ -1398,7 +1709,8 @@ class Player {
           onclick: async () => {
             this.hideOverlay();
             await mediaToken(true).catch(() => null);
-            this.load(this.epId, false, at);
+            if (this.isOnline && this.online) this.loadOnline(this.online.voiceIdx || 0, this.online.seasonIdx || 0, this.online.epIdx || 0, at);
+            else this.load(this.epId, false, at);
           },
           text: 'Спробувати ще',
         }) : null)));

@@ -17,11 +17,23 @@ export function cleanBase(url) {
   return /^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/i.test(u) ? u : null;
 }
 
+const LAN_HOST = /^(?:localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|[a-z0-9-]+(?:\.(?:local|lan|home|fritz\.box))?)$/i;
+
 /** True when the page itself is served from localhost / 127.0.0.1 (the only place ?api= works). */
 export function isDevPage(pageUrl) {
   try {
     const h = new URL(pageUrl).hostname;
     return h === 'localhost' || h === '127.0.0.1';
+  } catch {
+    return false;
+  }
+}
+
+/** True when the page is served directly by our local LAN server (router Wi-Fi). */
+export function isLanPage(pageUrl) {
+  try {
+    const u = new URL(pageUrl);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && LAN_HOST.test(u.hostname);
   } catch {
     return false;
   }
@@ -136,6 +148,12 @@ export async function resolveBackend({ fetch: fetchFn, storage, pageUrl, now = D
     if (override && (await attempt(override))) return override;
   } else {
     storage.removeItem(K_OVERRIDE);
+  }
+
+  // LAN self-hosted mode: try same-origin backend first (zero external network lookups)
+  if (isLanPage(pageUrl)) {
+    const sameOrigin = cleanBase(new URL(pageUrl).origin);
+    if (sameOrigin && (await attempt(sameOrigin))) return sameOrigin;
   }
 
   const stored = storage.getItem(K_API);

@@ -23,6 +23,7 @@ export function h(tag, attrs = null, ...children) {
 /** Style object onto a CSSStyleDeclaration. Custom properties ('--r') exist only through setProperty. */
 export function setStyle(style, props) {
   for (const [p, x] of Object.entries(props)) {
+    if (x === null || x === undefined) continue;
     if (p.startsWith('--')) style.setProperty(p, String(x));
     else style[p] = x;
   }
@@ -98,6 +99,9 @@ const PATHS = {
   external: ['M14 4.5h5.5V10', 'M19.5 4.5 11 13', 'M17 13.5v6H4.5V7h6'],
   refresh: ['M19.5 12A7.5 7.5 0 1 1 17 6.5', 'M19.5 4v4h-4'],
   more: ['!M5 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM12 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM19 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z'],
+  download: ['M12 4v11', 'M7.5 10.5 12 15l4.5-4.5', 'M4.5 18.5h15'],
+  shield: ['M12 3.5 5 6.5v5.5c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6.5l-7-3z', 'm9.2 12 2 2 3.8-4'],
+  hd: ['M3.5 6.5h17v11h-17z', 'M7.5 9.5v5M11 9.5v5M7.5 12h3.5M14 9.5h1.5a2 2 0 0 1 0 5H14z'],
 };
 
 export function icon(name, cls = 'ico') {
