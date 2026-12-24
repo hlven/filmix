@@ -135,7 +135,7 @@ body.has-tabs.over .view { padding-top: 0; }
 .wordmark { display: inline-flex; align-items: center; min-height: 44px; font: 900 22px/1 var(--font-display); color: var(--text); text-decoration: none; letter-spacing: .02em; }
 .logo-slot { display: inline-flex; align-items: center; }
 .brand-logo { display: block; overflow: visible; }
-@media (max-width: 899px) { .top-logo .brand-logo { height: 22px; width: auto; } }
+@media (max-width: 899px) { .top-logo .brand-logo { height: 20px; width: auto; } }
 .brand-link { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; color: var(--text); }
 .top-nav { display: none; gap: 2px; margin-left: 28px; }
 .top-nav a { display: flex; align-items: center; min-height: 44px; padding: 0 12px; text-decoration: none; color: var(--text-2); font-weight: 500; font-size: 15px; white-space: nowrap; transition: color .15s; }

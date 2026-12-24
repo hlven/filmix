@@ -110,7 +110,9 @@ applyTextSize(storage.getItem(K_TEXT));
  * The one FILMIX logo component (js/brand.js «Beam F»): the full lockup by default, the mark alone
  * with `mark: true`. `animate` plays the intro (once per session; welcome and splash only).
  */
-export function logoSlot({ height = 24, mark = false, animate = false, cls = '' } = {}) {
+// Heights are the lockup's height; since the mark became the F (one F, caps 700/737.5 of the
+// height) they are 0.93 of the old ones, so each logo keeps its width.
+export function logoSlot({ height = 22, mark = false, animate = false, cls = '' } = {}) {
   const svg = mark ? logoMark({ size: height, animate }) : logoFull({ height, animate });
   return h('span', { class: `logo-slot${cls ? ` ${cls}` : ''}` }, svg);
 }
@@ -137,7 +139,7 @@ function renderChrome(name, me, args = [], discoverOn = false, query = null) {
   meBtn?.addEventListener('click', () => accountMenu(user, meBtn));
   top.replaceChildren(
     h('span', { class: 'top-bg', 'aria-hidden': 'true' }),
-    h('a', { class: 'brand-link', href: '#/', 'aria-label': 'FILMIX, головна' }, logoSlot({ height: 26, cls: 'top-logo' })),
+    h('a', { class: 'brand-link', href: '#/', 'aria-label': 'FILMIX, головна' }, logoSlot({ height: 24, cls: 'top-logo' })),
     h('nav', { class: 'top-nav', 'aria-label': 'Розділи' }, nav),
     h('div', { class: 'top-right' },
       h('a', { class: 'icon-btn top-search', href: '#/search', 'aria-label': 'Пошук', 'aria-current': cur('search') }, icon('search')),
@@ -332,7 +334,7 @@ function showOffline() {
   const status = h('p', { 'aria-live': 'polite', text: 'Спробуємо ще раз за 15 секунд.' });
   const btn = h('button', { class: 'btn btn-main', type: 'button', text: 'Спробувати зараз' });
   clear(view).append(h('section', { class: 'offline' },
-    logoSlot({ height: 30 }),
+    logoSlot({ height: 28 }),
     h('h1', { text: 'Сервер FILMIX зараз недоступний' }),
     h('p', { text: 'Мабуть, домашній комп’ютер вимкнений. Ми спробуємо знову самі.' }),
     btn, status));

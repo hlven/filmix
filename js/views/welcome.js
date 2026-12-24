@@ -23,7 +23,7 @@ export async function render(root) {
   root.append(h('div', { class: 'welcome-screen' },
     posterWall(),
     h('div', { class: 'wall-scrim', 'aria-hidden': 'true' }),
-    h('div', { class: 'welcome-top' }, logoSlot({ height: 40, animate: true })),
+    h('div', { class: 'welcome-top' }, logoSlot({ height: 37, animate: true })),
     h('div', { class: 'welcome-body' },
       h('h1', { text: 'Кіно для всієї родини' }),
       h('p', { class: 'lead', text: 'Запрошення надсилає той, хто додав вас до FILMIX: посилання або код. Вводити його треба один раз на цьому пристрої.' }),

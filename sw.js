@@ -1,6 +1,6 @@
 // FILMIX service worker: caches the app shell only. Never /api, /media or url.json.
 // Bump VERSION on every deploy that changes a shell file.
-const VERSION = 'filmix-shell-v11';
+const VERSION = 'filmix-shell-v12';
 const SHELL = [
   './',
   'index.html',

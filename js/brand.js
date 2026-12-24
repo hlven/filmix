@@ -20,8 +20,15 @@ const BEAM_X = Object.freeze({ beamTop: 0, beamMid: 10 });
 export const WORDMARK_VIEWBOX = Object.freeze([3423, 700]);
 export const WORDMARK_D = 'M0 700L0 0L417 0L417 116L131 116L131 308L397 308L397 418L131 418L131 700M606 700L606 0L737 0L737 700M966 700L966 0L1097 0L1097 584L1386 584L1386 700M1566 700L1566 0L1753 0L1922 435L1931 435L2100 0L2287 0L2287 700L2159 700L2159 160L2152 160L1977 605L1876 605L1701 160L1694 160L1694 700M2515 700L2515 0L2646 0L2646 700M2802 700L3022 340L3022 335L2815 0L2966 0L3108 244L3116 244L3259 0L3409 0L3202 334L3202 339L3423 700L3272 700L3116 427L3108 427L2953 700';
 
-/** Full lockup: mark 1.45 x cap height, centred on the caps, gap 0.5 cap. */
-export const FULL_LAYOUT = Object.freeze({ w: 4573, h: 1015, markScale: 17.2, wordX: 1150, wordY: 158 });
+/** «ILMIX»: the wordmark without its first glyph, because in the full logo the mark is the F. */
+export const WORD_TAIL_D = WORDMARK_D.slice(WORDMARK_D.indexOf('M', 1));
+
+/**
+ * Full lockup «FILMIX» with ONE F: the mark is the F, set at cap height (its left edge, y 3..59,
+ * spans the 700 caps, so scale 12.5 and its stem is the font's 131 wide), then «ILMIX» at the
+ * font's own F-to-I gap (189) after the top beam's tip. The beam tip overshoots the caps by 37.5.
+ */
+export const FULL_LAYOUT = Object.freeze({ w: 3587, h: 737.5, markScale: 12.5, wordX: 164, wordY: 37.5 });
 
 // ---------------- intro (pure) ----------------
 export const INTRO_MAX_MS = 900;
@@ -86,9 +93,9 @@ const markGroup = (fill) => {
   for (const [part, d] of Object.entries(MARK_PATHS)) g.append(el('path', { d, fill, 'data-part': part }));
   return g;
 };
-const wordGroup = (fill, transform) => {
+const wordGroup = (fill, transform, d = WORDMARK_D) => {
   const g = el('g', transform ? { transform } : {});
-  g.append(el('path', { d: WORDMARK_D, fill, 'data-part': 'word' }));
+  g.append(el('path', { d, fill, 'data-part': 'word' }));
   return g;
 };
 // tone 'brand': gold mark, light wordmark. tone 'mono': everything in currentColor.
@@ -116,14 +123,14 @@ export function wordmark({ height = 20, tone = 'brand', decorative = false } = {
   return svg;
 }
 
-/** Mark + wordmark; height = full lockup height in px (the caps are 1/1.45 of it). */
+/** «FILMIX» with the mark as its F; height = full lockup height in px (the caps are 700/737.5 of it). */
 export function logoFull({ height = 32, animate = false, tone = 'brand', decorative = false } = {}) {
   const { w, h, markScale, wordX, wordY } = FULL_LAYOUT;
   const svg = root(w, h, height, decorative);
   const f = fills(tone);
   const m = markGroup(f.mark);
   m.setAttribute('transform', `scale(${markScale})`);
-  svg.append(m, wordGroup(f.word, `translate(${wordX} ${wordY})`));
+  svg.append(m, wordGroup(f.word, `translate(${wordX} ${wordY})`, WORD_TAIL_D));
   maybeIntro(svg, animate);
   return svg;
 }
